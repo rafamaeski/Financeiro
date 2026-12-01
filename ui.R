@@ -1,20 +1,23 @@
-# Interface rev01: dashboard em primeiro lugar e navegacao por abas.
-## Interface reorganizada: dashboard primeiro e abas por tarefa.
-ui_app <- fluidPage(
+## UI #######################################
+ui_app <- page_navbar(
+  title = tags$b("Meu Dinheirin"),
   theme = bs_theme(bootswatch="flatly",
                    primary="#3f5f7a", secondary="#7a6f8a",
                    success="#3fae6a", danger="#d1495b", info="#4fc3d9",
                    base_font=font_google("Inter"), heading_font=font_google("Inter")),
-  tags$head(
+  bg = "#3f5f7a", inverse = TRUE,
+  header = tagList(
     tags$style(HTML("
-      body { background-color: #f4fbfd; }
-      .nav-tabs { margin: 18px 0; border-bottom-color: #bfd0e0; }
-      .nav-tabs > li > a { color: #3f5f7a; font-weight: 600; }
-      .nav-tabs > li.active > a, .nav-tabs > li.active > a:hover,
-      .nav-tabs > li.active > a:focus { color: #0d3350; border-color: #bfd0e0 #bfd0e0 #f4fbfd; }
+      .navbar .nav-link.active,
+      .navbar .nav-link.show {
+        color: #0d3350 !important;
+        font-weight: 700;
+      }
       .compacto .form-group { margin-bottom: 0 !important; }
     ")),
-    # Copia somente as colunas marcadas, respeitando busca e ordenação da tabela.
+    # Copia as colunas marcadas da tabela "tabela_credito", na ordem em que ela
+    # esta ordenada/filtrada na tela. Roda no navegador (dentro do clique), o que
+    # evita bloqueio de area de transferencia que ocorre com copia via servidor.
     tags$script(HTML(r"---(
       (function() {
         if (window.__copiarDivisaoInit) return;
@@ -87,39 +90,8 @@ ui_app <- fluidPage(
       })();
     )---"))
   ),
-  titlePanel(tags$b("Meu Dinheirin")),
-  p(class="text-muted", "Acesse o resumo mensal, registre movimentações e acompanhe o que divide com Sara."),
-  tabsetPanel(id="secao", type="tabs",
-  tabPanel("Dashboard", icon = icon("chart-pie"),
-            br(),
-            h3("Resumo do mês"),
-            p(class="text-muted", "Receitas, despesas e saldo conforme o mês selecionado."),
-            layout_columns(col_widths = c(3, 9),
-                           card(card_header("Filtros"),
-                                card_body(
-                                  selectInput("filtro_mes", "Mes",
-                                              choices=format(seq(floor_date(Sys.Date()-365,"month"),
-                                                                 ceiling_date(Sys.Date()+365,"month"),
-                                                                 by="month"), "%m/%Y"),
-                                              selected=format(Sys.Date(),"%m/%Y")),
-                                  hr(),
-                                  uiOutput("resumo_lateral")
-                                )
-                           ),
-                           div(
-                             layout_columns(col_widths=c(6,6),
-                                            card(card_header("Entrada x Saida"),
-                                                 card_body(plotOutput("graf_fluxo",   height="280px"))),
-                                            card(card_header("Gastos por Categoria"),
-                                                 card_body(plotOutput("graf_cat",     height="280px")))
-                             ),
-                             br(),
-                             card(card_header("Historico mensal"),
-                                  card_body(plotOutput("graf_historico", height="240px")))
-                           )
-            )
-  ),
-  tabPanel("Lançamentos", icon = icon("plus-circle"),
+
+  nav_panel("Lancar", icon = icon("plus-circle"),
             br(),
             layout_columns(col_widths = c(3, 9),
                            card(card_header("Novo lancamento"),
@@ -141,7 +113,7 @@ ui_app <- fluidPage(
                                                    numericInput("parcelas", "Numero de parcelas",
                                                                 value=1, min=1, max=48, step=1)),
                                   conditionalPanel("input.tipo == 'Debito' || input.tipo == 'Credito'",
-                                                   checkboxInput("dividir", "Dividir com Sara?", value=FALSE),
+                                                   checkboxInput("dividir", "Dividir com namorada?", value=FALSE),
                                                    conditionalPanel("input.dividir == true",
                                                                     sliderInput("divisao_pct", "% que ela paga",
                                                                                 min=5, max=100, value=50, step=5, post="%")
@@ -167,7 +139,8 @@ ui_app <- fluidPage(
                            )
             )
   ),
-  tabPanel("Fixos", icon = icon("repeat"),
+
+  nav_panel("Fixos", icon = icon("repeat"),
             br(),
             layout_columns(col_widths = c(3, 9),
                            card(card_header("Cadastrar lancamento fixo"),
@@ -180,7 +153,7 @@ ui_app <- fluidPage(
                                                    selectInput("fixo_categoria", "Categoria", choices=CATEGORIAS),
                                                    uiOutput("fixo_subcategoria_ui")),
                                   conditionalPanel("input.fixo_tipo == 'Debito'",
-                                                   checkboxInput("fixo_dividir", "Dividir com Sara?", value=FALSE),
+                                                   checkboxInput("fixo_dividir", "Dividir com namorada?", value=FALSE),
                                                    conditionalPanel("input.fixo_dividir == true",
                                                                     sliderInput("fixo_divisao_pct", "% que ela paga",
                                                                                 min=5, max=100, value=50, step=5, post="%")
@@ -208,11 +181,40 @@ ui_app <- fluidPage(
                            )
             )
   ),
-  tabPanel("Com Sara", icon = icon("people-arrows"),
+
+  nav_panel("Relatorio", icon = icon("chart-pie"),
+            br(),
+            layout_columns(col_widths = c(3, 9),
+                           card(card_header("Filtros"),
+                                card_body(
+                                  selectInput("filtro_mes", "Mes",
+                                              choices=format(seq(floor_date(Sys.Date()-365,"month"),
+                                                                 ceiling_date(Sys.Date()+365,"month"),
+                                                                 by="month"), "%m/%Y"),
+                                              selected=format(Sys.Date(),"%m/%Y")),
+                                  hr(),
+                                  uiOutput("resumo_lateral")
+                                )
+                           ),
+                           div(
+                             layout_columns(col_widths=c(6,6),
+                                            card(card_header("Entrada x Saida"),
+                                                 card_body(plotOutput("graf_fluxo",   height="280px"))),
+                                            card(card_header("Gastos por Categoria"),
+                                                 card_body(plotOutput("graf_cat",     height="280px")))
+                             ),
+                             br(),
+                             card(card_header("Historico mensal"),
+                                  card_body(plotOutput("graf_historico", height="240px")))
+                           )
+            )
+  ),
+
+  nav_panel("Divisão de bens", icon = icon("people-arrows"),
             br(),
             layout_columns(col_widths = c(3, 9),
                            card(
-                             card_header("Resumo dos gastos com Sara"),
+                             card_header("Divisão de bens"),
                              card_body(
                                selectInput("credito_venc", "Mes de referencia",
                                            choices  = c("Todos os meses",
@@ -225,7 +227,7 @@ ui_app <- fluidPage(
                              )
                            ),
                            card(
-                             card_header("Gastos divididos com Sara"),
+                             card_header("Lancamentos divididos com a namorada"),
                              card_body(
                                checkboxGroupInput("cols_copiar", "Colunas para copiar",
                                                   choices = COLUNAS_DIVISAO,
@@ -240,7 +242,8 @@ ui_app <- fluidPage(
                            )
             )
   ),
-  tabPanel("Investimentos", icon = icon("chart-line"),
+
+  nav_panel("Investimentos", icon = icon("chart-line"),
             br(),
             layout_columns(col_widths = c(3, 9),
                            card(card_header("Novo investimento"),
@@ -286,8 +289,7 @@ ui_app <- fluidPage(
                            )
             )
   )
-  )
 )
 
-# Mantém a proteção por login da versão original.
+# Envolve a interface com a tela de login do shinymanager
 ui <- secure_app(ui_app, language = "pt")

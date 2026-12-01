@@ -1,4 +1,3 @@
-# Logica de servidor do app rev01.
 ## SERVER ##########################################
 server <- function(input, output, session) {
 
@@ -15,14 +14,14 @@ server <- function(input, output, session) {
   # Subcategoria lancamento normal
   output$subcategoria_ui <- renderUI({
     req(input$categoria)
-    choices <- if (input$categoria == "Básicos") SUBCATEGORIAS[1:4] else SUBCATEGORIAS[-c(1:4)]
+    choices <- if (input$categoria == "Basico") SUBCATEGORIAS[1:5] else SUBCATEGORIAS[-c(1:5)]
     selectInput("subcategoria", "Subcategoria", choices=choices)
   })
   
   # Subcategoria fixo
   output$fixo_subcategoria_ui <- renderUI({
     req(input$fixo_categoria)
-    choices <- if (input$fixo_categoria == "Básicos") SUBCATEGORIAS[1:4] else SUBCATEGORIAS[-c(1:4)]
+    choices <- if (input$fixo_categoria == "Basico") SUBCATEGORIAS[1:5] else SUBCATEGORIAS[-c(1:5)]
     selectInput("fixo_subcategoria", "Subcategoria", choices=choices)
   })
   
@@ -199,7 +198,7 @@ server <- function(input, output, session) {
                     selected = if (linha$categoria %in% CATEGORIAS) linha$categoria else CATEGORIAS[1]),
         uiOutput("edit_fixo_subcategoria_ui")),
       conditionalPanel("input.edit_fixo_tipo == 'Debito'",
-        checkboxInput("edit_fixo_dividir", "Dividir com Sara?", value = linha$divisao > 0),
+        checkboxInput("edit_fixo_dividir", "Dividir com meu amor?", value = linha$divisao > 0),
         conditionalPanel("input.edit_fixo_dividir == true",
           sliderInput("edit_fixo_divisao_pct", "% que ela paga", min=5, max=100, step=5,
                       value = if (linha$divisao > 0) linha$divisao else 50, post="%"))),
@@ -218,7 +217,7 @@ server <- function(input, output, session) {
 
   output$edit_fixo_subcategoria_ui <- renderUI({
     req(input$edit_fixo_categoria)
-    choices <- if (input$edit_fixo_categoria == "Básicos") SUBCATEGORIAS[1:4] else SUBCATEGORIAS[-c(1:4)]
+    choices <- if (input$edit_fixo_categoria == "Basico") SUBCATEGORIAS[1:5] else SUBCATEGORIAS[-c(1:5)]
     sel <- isolate({
       linha <- rv$fixos %>% filter(id == editando_fixo_id())
       if (nrow(linha) > 0 && linha$subcategoria[1] %in% choices) linha$subcategoria[1] else choices[1]
@@ -293,7 +292,7 @@ server <- function(input, output, session) {
         dateInput("edit_vencimento", "Vencimento da fatura", value = linha$vencimento,
                   format="dd/mm/yyyy", language="pt-BR")),
       conditionalPanel("input.edit_tipo == 'Debito' || input.edit_tipo == 'Credito'",
-        checkboxInput("edit_dividir", "Dividir com Sara?", value = linha$divisao > 0),
+        checkboxInput("edit_dividir", "Dividir com meu amor?", value = linha$divisao > 0),
         conditionalPanel("input.edit_dividir == true",
           sliderInput("edit_divisao_pct", "% que ela paga", min=5, max=100, step=5,
                       value = if (linha$divisao > 0) linha$divisao else 50, post="%"))),
@@ -307,7 +306,7 @@ server <- function(input, output, session) {
 
   output$edit_subcategoria_ui <- renderUI({
     req(input$edit_categoria)
-    choices <- if (input$edit_categoria == "Básicos") SUBCATEGORIAS[1:4] else SUBCATEGORIAS[-c(1:4)]
+    choices <- if (input$edit_categoria == "Basico") SUBCATEGORIAS[1:5] else SUBCATEGORIAS[-c(1:5)]
     sel <- isolate({
       linha <- rv$df %>% filter(id == editando_id())
       if (nrow(linha) > 0 && linha$subcategoria[1] %in% choices) linha$subcategoria[1] else choices[1]
@@ -361,7 +360,7 @@ server <- function(input, output, session) {
         Valor     = fmt_brl(valor)
       ) %>%
       select(Data, Descricao=descricao, Subcategoria=subcategoria,
-             Tipo=tipo, Origem, `Valor (R$)`=Valor, Vencimento, `% Sara`=Divisao, DataOrd) %>%
+             Tipo=tipo, Origem, `Valor (R$)`=Valor, Vencimento, `% Dela`=Divisao, DataOrd) %>%
       datatable(selection="single", rownames=FALSE,
                 options=list(dom="ftp", pageLength=10,
                              columnDefs=list(
@@ -380,7 +379,7 @@ server <- function(input, output, session) {
     rv$fixos %>%
       mutate(`Dia do mes`=dia, `Desde`=format(mes_inicio,"%m/%Y"),
              `Ate`=format(ate_mes,"%m/%Y"), Valor=fmt_brl(valor),
-             `% Sara`=if_else(divisao > 0, paste0(divisao, "%"), "-")) %>%
+             `% Dela`=if_else(divisao > 0, paste0(divisao, "%"), "-")) %>%
       select(Descricao=descricao, Subcategoria=subcategoria,
              Tipo=tipo, `Dia do mes`, `Desde`, `Ate`, Valor, `% Dela`) %>%
       datatable(selection="single", rownames=FALSE,
@@ -550,7 +549,7 @@ server <- function(input, output, session) {
       hr(),
       div(class="card border-warning mb-2",
           div(class="card-body p-3",
-              tags$p(class="text-muted small mb-1", "Parte da Sara"),
+              tags$p(class="text-muted small mb-1", "meu amor te deve"),
               tags$h4(class="fw-bold text-warning mb-0", fmt_brl(total_ela)),
               tags$small(class="text-muted",
                          paste0(n_divididas, " conta(s) dividida(s)"))
@@ -576,12 +575,12 @@ server <- function(input, output, session) {
         Data        = format(data, "%d/%m/%Y"),
         Vencimento  = if_else(tipo=="Credito", format(vencimento,"%d/%m/%Y"), "-"),
         `Valor (R$)`= fmt_brl(valor),
-        `% Sara`    = paste0(divisao, "%"),
-        `Sara paga` = fmt_brl(valor * divisao / 100),
+        `% Dela`    = paste0(divisao, "%"),
+        `Ela paga`  = fmt_brl(valor * divisao / 100),
         `Voce paga` = fmt_brl(valor * (1 - divisao/100))
       ) %>%
       select(Data, Descricao=descricao, Tipo=tipo, Subcategoria=subcategoria,
-             `Valor (R$)`, `% Sara`, `Sara paga`, `Voce paga`, Vencimento) %>%
+             `Valor (R$)`, `% Dela`, `Ela paga`, `Voce paga`, Vencimento) %>%
       datatable(
         rownames = FALSE,
         options  = list(dom="tp", pageLength=20,
