@@ -1,4 +1,3 @@
-# Configuracao, dados, categorias e paleta do app rev01.
 ## Baixar e Carregar Pacotes ##
 library(shiny)
 library(bslib)
@@ -33,14 +32,6 @@ FIXOS_FILE <- "fixos.rds"
 # o app usa os arquivos .rds locais automaticamente.
 
 USA_SUPABASE <- nzchar(Sys.getenv("SUPABASE_HOST")) && nzchar(Sys.getenv("SUPABASE_PASSWORD"))
-SUPABASE_ERROS <- character()
-
-registrar_erro_supabase <- function(tabela, erro) {
-  detalhe <- conditionMessage(erro)
-  SUPABASE_ERROS <<- c(SUPABASE_ERROS, paste0(tabela, ": ", detalhe))
-  warning(paste0("Falha ao consultar a tabela ", tabela, " no Supabase: ", detalhe), call.=FALSE)
-  NULL
-}
 
 conectar_db <- function() {
   dbConnect(
@@ -59,7 +50,7 @@ carregar_dados <- function() {
       con <- conectar_db()
       on.exit(dbDisconnect(con))
       dbGetQuery(con, "SELECT * FROM lancamentos ORDER BY id")
-    }, error = function(e) registrar_erro_supabase("lancamentos", e))
+    }, error = function(e) NULL)
 
     if (is.null(df) || nrow(df) == 0) {
       tibble(
@@ -101,7 +92,7 @@ carregar_fixos <- function() {
       con <- conectar_db()
       on.exit(dbDisconnect(con))
       dbGetQuery(con, "SELECT * FROM fixos ORDER BY id")
-    }, error = function(e) registrar_erro_supabase("fixos", e))
+    }, error = function(e) NULL)
 
     if (is.null(df) || nrow(df) == 0) {
       tibble(
@@ -168,7 +159,7 @@ carregar_investimentos <- function() {
       con <- conectar_db()
       on.exit(dbDisconnect(con))
       dbGetQuery(con, "SELECT * FROM investimentos ORDER BY id")
-    }, error = function(e) registrar_erro_supabase("investimentos", e))
+    }, error = function(e) NULL)
 
     if (is.null(df) || nrow(df) == 0) {
       tibble(
@@ -224,9 +215,9 @@ calcular_valor_estimado <- function(valor_aportado, rentabilidade_aa, data_aport
   )
 }
 
-CATEGORIAS   <- c("Básicos", "Extras")
-SUBCATEGORIAS <- c("Moradia", "Saúde", "Alimentação", "Transporte",
-                   "Comprinhas", "Presentes", "Lazer", "Outros")
+CATEGORIAS   <- c("Basico", "Extras")
+SUBCATEGORIAS <- c("Moradia","Alimentacao","Transporte","Saude","Educacao",
+                   "Lazer","Comprinhas","Assinaturas","Investimento","Outros")
 receitas <- c("Receita Fixa", "Receita Eventual")
 
 # Colunas da tabela da aba "Divisao de bens", na mesma ordem em que aparecem
@@ -239,12 +230,10 @@ COLUNAS_DIVISAO <- c("Data", "Descricao", "Tipo", "Subcategoria", "Valor (R$)",
 ## dentro da mesma familia azul / ciano / cinza-azulado / cinza-arroxeado,
 ## com saturacao/contraste suficiente pra distinguir varias categorias.
 CORES_SUBCAT <- c(
-  Moradia="#2e86ab", `Alimentação`="#5aa9c4", Transporte="#4fc3d9",
-  `Saúde`="#9b8aa3", Presentes="#6b7f99", Lazer="#7eb8d4",
-  Comprinhas="#8a9bb0", Outros="#a8a2ad",
-  # Cores antigas mantidas para gráficos de lançamentos já registrados.
-  Alimentacao="#5aa9c4", Saude="#9b8aa3", Educacao="#6b7f99",
-  Assinaturas="#3f5f7a", Investimento="#705f78"
+  Moradia="#2e86ab", Alimentacao="#5aa9c4", Transporte="#4fc3d9",
+  Saude="#9b8aa3", Educacao="#6b7f99", Lazer="#7eb8d4",
+  Comprinhas="#8a9bb0", Assinaturas="#3f5f7a",
+  Investimento="#705f78", Outros="#a8a2ad"
 )
 
 # Verde e vermelho do grafico de Receita x Despesa — mantidos como estavam
