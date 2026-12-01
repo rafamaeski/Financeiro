@@ -8,6 +8,18 @@ server <- function(input, output, session) {
   rv <- reactiveValues(df = carregar_dados(), fixos = carregar_fixos(),
                         investimentos = carregar_investimentos())
 
+  if (!USA_SUPABASE) {
+    showNotification(
+      "Supabase não configurado nesta sessão. O app está usando os arquivos locais .rds. Configure o .Renviron a partir de .Renviron.example e reinicie o RStudio.",
+      type="warning", duration=NULL
+    )
+  } else if (length(SUPABASE_ERROS) > 0) {
+    showNotification(
+      "Não foi possível carregar uma ou mais tabelas do Supabase. Veja os detalhes no Console do RStudio.",
+      type="error", duration=NULL
+    )
+  }
+
   editando_id       <- reactiveVal(NULL)
   editando_fixo_id  <- reactiveVal(NULL)
   editando_invest_id <- reactiveVal(NULL)

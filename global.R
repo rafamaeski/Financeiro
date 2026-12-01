@@ -33,6 +33,14 @@ FIXOS_FILE <- "fixos.rds"
 # o app usa os arquivos .rds locais automaticamente.
 
 USA_SUPABASE <- nzchar(Sys.getenv("SUPABASE_HOST")) && nzchar(Sys.getenv("SUPABASE_PASSWORD"))
+SUPABASE_ERROS <- character()
+
+registrar_erro_supabase <- function(tabela, erro) {
+  detalhe <- conditionMessage(erro)
+  SUPABASE_ERROS <<- c(SUPABASE_ERROS, paste0(tabela, ": ", detalhe))
+  warning(paste0("Falha ao consultar a tabela ", tabela, " no Supabase: ", detalhe), call.=FALSE)
+  NULL
+}
 
 conectar_db <- function() {
   dbConnect(
@@ -51,7 +59,7 @@ carregar_dados <- function() {
       con <- conectar_db()
       on.exit(dbDisconnect(con))
       dbGetQuery(con, "SELECT * FROM lancamentos ORDER BY id")
-    }, error = function(e) NULL)
+    }, error = function(e) registrar_erro_supabase("lancamentos", e))
 
     if (is.null(df) || nrow(df) == 0) {
       tibble(
@@ -93,7 +101,7 @@ carregar_fixos <- function() {
       con <- conectar_db()
       on.exit(dbDisconnect(con))
       dbGetQuery(con, "SELECT * FROM fixos ORDER BY id")
-    }, error = function(e) NULL)
+    }, error = function(e) registrar_erro_supabase("fixos", e))
 
     if (is.null(df) || nrow(df) == 0) {
       tibble(
@@ -160,7 +168,7 @@ carregar_investimentos <- function() {
       con <- conectar_db()
       on.exit(dbDisconnect(con))
       dbGetQuery(con, "SELECT * FROM investimentos ORDER BY id")
-    }, error = function(e) NULL)
+    }, error = function(e) registrar_erro_supabase("investimentos", e))
 
     if (is.null(df) || nrow(df) == 0) {
       tibble(
