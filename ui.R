@@ -1,23 +1,20 @@
-## UI #######################################
-ui_app <- page_navbar(
-  title = tags$b("Meu Dinheirin"),
+# Interface reorganizada, com lançamentos e fixos na mesma aba.
+## Interface reorganizada: dashboard primeiro e abas por tarefa.
+ui_app <- fluidPage(
   theme = bs_theme(bootswatch="flatly",
                    primary="#3f5f7a", secondary="#7a6f8a",
                    success="#3fae6a", danger="#d1495b", info="#4fc3d9",
                    base_font=font_google("Inter"), heading_font=font_google("Inter")),
-  bg = "#3f5f7a", inverse = TRUE,
-  header = tagList(
+  tags$head(
     tags$style(HTML("
-      .navbar .nav-link.active,
-      .navbar .nav-link.show {
-        color: #0d3350 !important;
-        font-weight: 700;
-      }
+      body { background-color: #f4fbfd; }
+      .nav-tabs { margin: 18px 0; border-bottom-color: #bfd0e0; }
+      .nav-tabs > li > a { color: #3f5f7a; font-weight: 600; }
+      .nav-tabs > li.active > a, .nav-tabs > li.active > a:hover,
+      .nav-tabs > li.active > a:focus { color: #0d3350; border-color: #bfd0e0 #bfd0e0 #f4fbfd; }
       .compacto .form-group { margin-bottom: 0 !important; }
     ")),
-    # Copia as colunas marcadas da tabela "tabela_credito", na ordem em que ela
-    # esta ordenada/filtrada na tela. Roda no navegador (dentro do clique), o que
-    # evita bloqueio de area de transferencia que ocorre com copia via servidor.
+    # Copia somente as colunas marcadas, respeitando busca e ordenação da tabela.
     tags$script(HTML(r"---(
       (function() {
         if (window.__copiarDivisaoInit) return;
@@ -90,100 +87,13 @@ ui_app <- page_navbar(
       })();
     )---"))
   ),
-
-  nav_panel("Lancar", icon = icon("plus-circle"),
+  titlePanel(tags$b("Meu Dinheirin")),
+  p(class="text-muted", "Acesse o resumo mensal, registre movimentações e acompanhe o que divide com Sara."),
+  tabsetPanel(id="secao", type="tabs",
+  tabPanel("Dashboard", icon = icon("chart-pie"),
             br(),
-            layout_columns(col_widths = c(3, 9),
-                           card(card_header("Novo lancamento"),
-                                card_body(
-                                  dateInput("data", "Data", value=Sys.Date(), format="dd/mm/yyyy", language="pt-BR"),
-                                  textInput("descricao", "Descricao", placeholder="Ex: Supermercado Extra"),
-                                  selectInput("tipo", "Tipo",
-                                              choices=c("Debito","Credito","Receita Fixa","Receita Eventual")),
-                                  conditionalPanel("input.tipo == 'Debito' || input.tipo == 'Credito'",
-                                                   selectInput("categoria", "Categoria", choices=CATEGORIAS),
-                                                   uiOutput("subcategoria_ui")),
-                                  conditionalPanel("input.tipo == 'Credito'",
-                                                   selectInput("cartao", "Tipo de Credito", choices=c("Cartao","Outros")),
-                                                   div(class="alert alert-info p-2 mb-2", style="font-size:.85rem;",
-                                                       "Informe o vencimento da fatura em que esta compra caira."),
-                                                   dateInput("vencimento", "Vencimento da fatura",
-                                                             value=ceiling_date(Sys.Date(),"month"),
-                                                             format="dd/mm/yyyy", language="pt-BR", min=Sys.Date()),
-                                                   numericInput("parcelas", "Numero de parcelas",
-                                                                value=1, min=1, max=48, step=1)),
-                                  conditionalPanel("input.tipo == 'Debito' || input.tipo == 'Credito'",
-                                                   checkboxInput("dividir", "Dividir com namorada?", value=FALSE),
-                                                   conditionalPanel("input.dividir == true",
-                                                                    sliderInput("divisao_pct", "% que ela paga",
-                                                                                min=5, max=100, value=50, step=5, post="%")
-                                                   )),
-                                  conditionalPanel("input.tipo == 'Credito' && input.parcelas > 1",
-                                                   div(class="alert alert-info p-2 mb-2", style="font-size:.85rem;",
-                                                       "Informe o valor TOTAL da compra — o app divide pelas parcelas automaticamente.")),
-                                  numericInput("valor", "Valor (R$)", value=NULL, min=0.01, step=0.01),
-                                  actionButton("adicionar", "Adicionar lancamento",
-                                               class="btn-primary w-100 mt-2", icon=icon("check"))
-                                )
-                           ),
-                           card(
-                             card_header(layout_columns(col_widths=c(6,3,3),
-                                                        "Ultimos lancamentos",
-                                                        div(style="text-align:right;",
-                                                            actionButton("editar_sel", "Editar",
-                                                                         class="btn-outline-primary btn-sm")),
-                                                        div(style="text-align:right;",
-                                                            actionButton("limpar_sel", "Excluir",
-                                                                         class="btn-outline-danger btn-sm")))),
-                             card_body(DTOutput("tabela_recente"))
-                           )
-            )
-  ),
-
-  nav_panel("Fixos", icon = icon("repeat"),
-            br(),
-            layout_columns(col_widths = c(3, 9),
-                           card(card_header("Cadastrar lancamento fixo"),
-                                card_body(
-                                  textInput("fixo_descricao", "Descricao",
-                                            placeholder="Ex: Salario, Aluguel..."),
-                                  selectInput("fixo_tipo", "Tipo",
-                                              choices=c("Debito","Receita Fixa","Receita Eventual")),
-                                  conditionalPanel("input.fixo_tipo == 'Debito'",
-                                                   selectInput("fixo_categoria", "Categoria", choices=CATEGORIAS),
-                                                   uiOutput("fixo_subcategoria_ui")),
-                                  conditionalPanel("input.fixo_tipo == 'Debito'",
-                                                   checkboxInput("fixo_dividir", "Dividir com namorada?", value=FALSE),
-                                                   conditionalPanel("input.fixo_dividir == true",
-                                                                    sliderInput("fixo_divisao_pct", "% que ela paga",
-                                                                                min=5, max=100, value=50, step=5, post="%")
-                                                   )),
-                                  numericInput("fixo_dia", "Dia do mes que cai",
-                                               value=1, min=1, max=28, step=1),
-                                  dateInput("fixo_ate", "Repetir ate o mes de",
-                                            value=floor_date(Sys.Date()+years(1),"month"),
-                                            format="mm/yyyy", language="pt-BR", min=Sys.Date()),
-                                  numericInput("fixo_valor", "Valor (R$)", value=NULL, min=0.01, step=0.01),
-                                  actionButton("adicionar_fixo", "Salvar lancamento fixo",
-                                               class="btn-success w-100 mt-2", icon=icon("check"))
-                                )
-                           ),
-                           card(
-                             card_header(layout_columns(col_widths=c(6,3,3),
-                                                        "Lancamentos fixos cadastrados",
-                                                        div(style="text-align:right;",
-                                                            actionButton("editar_fixo", "Editar",
-                                                                         class="btn-outline-primary btn-sm")),
-                                                        div(style="text-align:right;",
-                                                            actionButton("excluir_fixo", "Excluir",
-                                                                         class="btn-outline-danger btn-sm")))),
-                             card_body(DTOutput("tabela_fixos"))
-                           )
-            )
-  ),
-
-  nav_panel("Relatorio", icon = icon("chart-pie"),
-            br(),
+            h3("Resumo do mês"),
+            p(class="text-muted", "Receitas, despesas e saldo conforme o mês selecionado."),
             layout_columns(col_widths = c(3, 9),
                            card(card_header("Filtros"),
                                 card_body(
@@ -209,12 +119,62 @@ ui_app <- page_navbar(
                            )
             )
   ),
-
-  nav_panel("Divisão de bens", icon = icon("people-arrows"),
+  tabPanel("Lançamentos", icon=icon("plus-circle"), br(),
+    checkboxInput("modo_fixo", "Este lançamento é fixo e se repete mensalmente?", value=FALSE),
+    conditionalPanel("input.modo_fixo == false",
+      layout_columns(col_widths=c(3,9),
+        card(card_header("Novo lançamento"), card_body(
+          dateInput("data", "Data", value=Sys.Date(), format="dd/mm/yyyy", language="pt-BR"),
+          textInput("descricao", "Descrição", placeholder="Ex: Supermercado Extra"),
+          selectInput("tipo", "Tipo", choices=c("Debito","Credito","Receita Fixa","Receita Eventual")),
+          conditionalPanel("input.tipo == 'Debito' || input.tipo == 'Credito'",
+            selectInput("categoria", "Categoria", choices=CATEGORIAS), uiOutput("subcategoria_ui")),
+          conditionalPanel("input.tipo == 'Credito'",
+            selectInput("cartao", "Tipo de Crédito", choices=c("Cartao","Outros")),
+            div(class="alert alert-info p-2 mb-2", style="font-size:.85rem;", "Informe o vencimento da fatura em que esta compra cairá."),
+            dateInput("vencimento", "Vencimento da fatura", value=ceiling_date(Sys.Date(),"month"), format="dd/mm/yyyy", language="pt-BR", min=Sys.Date()),
+            numericInput("parcelas", "Número de parcelas", value=1, min=1, max=48, step=1)),
+          conditionalPanel("input.tipo == 'Debito' || input.tipo == 'Credito'",
+            checkboxInput("dividir", "Dividir com Sara?", value=FALSE),
+            conditionalPanel("input.dividir == true", sliderInput("divisao_pct", "% que ela paga", min=5, max=100, value=50, step=5, post="%"))),
+          conditionalPanel("input.tipo == 'Credito' && input.parcelas > 1",
+            div(class="alert alert-info p-2 mb-2", style="font-size:.85rem;", "Informe o valor total da compra — o app divide pelas parcelas.")),
+          numericInput("valor", "Valor (R$)", value=NULL, min=0.01, step=0.01),
+          actionButton("adicionar", "Adicionar lançamento", class="btn-primary w-100 mt-2", icon=icon("check"))
+        )),
+        card(card_header(layout_columns(col_widths=c(6,3,3), "Lançamentos recentes",
+          div(style="text-align:right;", actionButton("editar_sel", "Editar", class="btn-outline-primary btn-sm")),
+          div(style="text-align:right;", actionButton("limpar_sel", "Excluir", class="btn-outline-danger btn-sm")))),
+          card_body(DTOutput("tabela_recente")))
+      )
+    ),
+    conditionalPanel("input.modo_fixo == true",
+      layout_columns(col_widths=c(3,9),
+        card(card_header("Novo lançamento fixo"), card_body(
+          textInput("fixo_descricao", "Descrição", placeholder="Ex: Salário, aluguel..."),
+          selectInput("fixo_tipo", "Tipo", choices=c("Debito","Receita Fixa","Receita Eventual")),
+          conditionalPanel("input.fixo_tipo == 'Debito'",
+            selectInput("fixo_categoria", "Categoria", choices=CATEGORIAS), uiOutput("fixo_subcategoria_ui")),
+          conditionalPanel("input.fixo_tipo == 'Debito'",
+            checkboxInput("fixo_dividir", "Dividir com Sara?", value=FALSE),
+            conditionalPanel("input.fixo_dividir == true", sliderInput("fixo_divisao_pct", "% que ela paga", min=5, max=100, value=50, step=5, post="%"))),
+          numericInput("fixo_dia", "Dia do mês", value=1, min=1, max=28, step=1),
+          dateInput("fixo_ate", "Repetir até o mês de", value=floor_date(Sys.Date()+years(1),"month"), format="mm/yyyy", language="pt-BR", min=Sys.Date()),
+          numericInput("fixo_valor", "Valor (R$)", value=NULL, min=0.01, step=0.01),
+          actionButton("adicionar_fixo", "Salvar lançamento fixo", class="btn-success w-100 mt-2", icon=icon("check"))
+        )),
+        card(card_header(layout_columns(col_widths=c(6,3,3), "Lançamentos fixos cadastrados",
+          div(style="text-align:right;", actionButton("editar_fixo", "Editar", class="btn-outline-primary btn-sm")),
+          div(style="text-align:right;", actionButton("excluir_fixo", "Excluir", class="btn-outline-danger btn-sm")))),
+          card_body(DTOutput("tabela_fixos")))
+      )
+    )
+  ),
+  tabPanel("Com Sara", icon = icon("people-arrows"),
             br(),
             layout_columns(col_widths = c(3, 9),
                            card(
-                             card_header("Divisão de bens"),
+                             card_header("Resumo dos gastos com Sara"),
                              card_body(
                                selectInput("credito_venc", "Mes de referencia",
                                            choices  = c("Todos os meses",
@@ -227,7 +187,7 @@ ui_app <- page_navbar(
                              )
                            ),
                            card(
-                             card_header("Lancamentos divididos com a namorada"),
+                             card_header("Gastos divididos com Sara"),
                              card_body(
                                checkboxGroupInput("cols_copiar", "Colunas para copiar",
                                                   choices = COLUNAS_DIVISAO,
@@ -242,8 +202,7 @@ ui_app <- page_navbar(
                            )
             )
   ),
-
-  nav_panel("Investimentos", icon = icon("chart-line"),
+  tabPanel("Investimentos", icon = icon("chart-line"),
             br(),
             layout_columns(col_widths = c(3, 9),
                            card(card_header("Novo investimento"),
@@ -289,7 +248,8 @@ ui_app <- page_navbar(
                            )
             )
   )
+  )
 )
 
-# Envolve a interface com a tela de login do shinymanager
+# Mantém a proteção por login da versão original.
 ui <- secure_app(ui_app, language = "pt")

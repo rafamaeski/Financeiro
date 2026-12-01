@@ -215,9 +215,9 @@ calcular_valor_estimado <- function(valor_aportado, rentabilidade_aa, data_aport
   )
 }
 
-CATEGORIAS   <- c("Basico", "Extras")
-SUBCATEGORIAS <- c("Moradia","Alimentacao","Transporte","Saude","Educacao",
-                   "Lazer","Comprinhas","Assinaturas","Investimento","Outros")
+CATEGORIAS   <- c("Básicos", "Extras")
+SUBCATEGORIAS <- c("Moradia", "Saúde", "Alimentação", "Transporte",
+                   "Comprinhas", "Presentes", "Lazer", "Outros")
 receitas <- c("Receita Fixa", "Receita Eventual")
 
 # Colunas da tabela da aba "Divisao de bens", na mesma ordem em que aparecem
@@ -230,10 +230,12 @@ COLUNAS_DIVISAO <- c("Data", "Descricao", "Tipo", "Subcategoria", "Valor (R$)",
 ## dentro da mesma familia azul / ciano / cinza-azulado / cinza-arroxeado,
 ## com saturacao/contraste suficiente pra distinguir varias categorias.
 CORES_SUBCAT <- c(
-  Moradia="#2e86ab", Alimentacao="#5aa9c4", Transporte="#4fc3d9",
-  Saude="#9b8aa3", Educacao="#6b7f99", Lazer="#7eb8d4",
-  Comprinhas="#8a9bb0", Assinaturas="#3f5f7a",
-  Investimento="#705f78", Outros="#a8a2ad"
+  Moradia="#2e86ab", `Alimentação`="#5aa9c4", Transporte="#4fc3d9",
+  `Saúde`="#9b8aa3", Presentes="#6b7f99", Lazer="#7eb8d4",
+  Comprinhas="#8a9bb0", Outros="#a8a2ad",
+  # Mantém as cores de categorias antigas que possam existir nos dados salvos.
+  Alimentacao="#5aa9c4", Saude="#9b8aa3", Educacao="#6b7f99",
+  Assinaturas="#3f5f7a", Investimento="#705f78"
 )
 
 # Verde e vermelho do grafico de Receita x Despesa — mantidos como estavam

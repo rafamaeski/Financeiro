@@ -5,5 +5,3 @@
 lancamentos.rds
 fixos.rds
 
-# Credenciais locais do Supabase
-.Renviron
