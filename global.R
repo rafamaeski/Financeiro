@@ -217,7 +217,7 @@ calcular_valor_estimado <- function(valor_aportado, rentabilidade_aa, data_aport
 
 CATEGORIAS   <- c("Básicos", "Extras")
 SUBCATEGORIAS <- c("Moradia", "Saúde", "Alimentação", "Transporte",
-                   "Comprinhas", "Presentes", "Lazer", "Outros")
+                   "Comprinhas", "Presentes", "Lazer", "Viagem", "Outros")
 receitas <- c("Receita Fixa", "Receita Eventual")
 
 # Colunas da tabela da aba "Divisao de bens", na mesma ordem em que aparecem
@@ -232,6 +232,7 @@ COLUNAS_DIVISAO <- c("Data", "Descricao", "Tipo", "Subcategoria", "Valor (R$)",
 CORES_SUBCAT <- c(
   Moradia="#2e86ab", `Alimentação`="#5aa9c4", Transporte="#4fc3d9",
   `Saúde`="#9b8aa3", Presentes="#6b7f99", Lazer="#7eb8d4",
+  Viagem="#90d7ff",
   Comprinhas="#8a9bb0", Outros="#a8a2ad",
   # Mantém as cores de categorias antigas que possam existir nos dados salvos.
   Alimentacao="#5aa9c4", Saude="#9b8aa3", Educacao="#6b7f99",
