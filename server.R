@@ -1,849 +1,597 @@
-## SERVER ##########################################
+# -----------------------------------------------------------------------------
+# SERVER
+# -----------------------------------------------------------------------------
 server <- function(input, output, session) {
 
   # Verifica login antes de liberar qualquer coisa do app
   res_auth <- secure_server(check_credentials = check_credentials(CREDENCIAIS))
 
-  rv <- reactiveValues(df = carregar_dados(), fixos = carregar_fixos(),
-                        investimentos = carregar_investimentos())
-
-  editando_id       <- reactiveVal(NULL)
-  editando_fixo_id  <- reactiveVal(NULL)
-  editando_invest_id <- reactiveVal(NULL)
-
-  # Subcategoria lancamento normal
-  output$subcategoria_ui <- renderUI({
-    req(input$categoria)
-    choices <- if (input$categoria == "Basico") SUBCATEGORIAS[1:5] else SUBCATEGORIAS[-c(1:5)]
-    selectInput("subcategoria", "Subcategoria", choices=choices)
-  })
-  
-  # Subcategoria fixo
-  output$fixo_subcategoria_ui <- renderUI({
-    req(input$fixo_categoria)
-    choices <- if (input$fixo_categoria == "Basico") SUBCATEGORIAS[1:5] else SUBCATEGORIAS[-c(1:5)]
-    selectInput("fixo_subcategoria", "Subcategoria", choices=choices)
-  })
-  
-  # Gera os lancamentos fixos (se ainda nao existirem) para um dado mes
-  gerar_fixos_do_mes <- function(mes_ano) {
-    if (nrow(rv$fixos) == 0) return(invisible())
-    
-    fixos_validos <- rv$fixos %>%
-      filter(floor_date(ate_mes, "month") >= mes_ano,
-             floor_date(mes_inicio, "month") <= mes_ano)
-    
-    if (nrow(fixos_validos) == 0) return(invisible())
-    
-    ja_gerados <- rv$df %>%
-      filter(origem == "fixo",
-             floor_date(vencimento, "month") == mes_ano) %>%
-      pull(descricao)
-    
-    novos <- fixos_validos %>%
-      filter(!descricao %in% ja_gerados) %>%
-      mutate(
-        id           = seq(max(c(rv$df$id, 0L)) + 1L, length.out=n()),
-        data         = as.Date(mes_ano) + (as.integer(dia) - 1L),
-        vencimento   = as.Date(mes_ano) + (as.integer(dia) - 1L),
-        cartao       = "-",
-        origem       = "fixo"
-      ) %>%
-      select(id, data, descricao, categoria, subcategoria,
-             tipo, cartao, vencimento, valor, origem, divisao)
-    
-    if (nrow(novos) == 0) return(invisible())
-    
-    rv$df <- bind_rows(rv$df, novos)
-    salvar_dados(rv$df)
-    showNotification(
-      paste0(nrow(novos), " lancamento(s) fixo(s) gerado(s) para ", format(mes_ano, "%m/%Y")),
-      type="message", duration=4
-    )
+  lanc0 <- carregar_lanc()
+  inv0  <- carregar_inv()
+  # Se o banco nao respondeu, bloqueia gravacoes para nao apagar os dados salvos
+  bloqueado <- is.null(lanc0) || is.null(inv0)
+  if (bloqueado) {
+    showModal(modalDialog(
+      title = "Sem conexão com o banco de dados",
+      "Não foi possível carregar os dados do Supabase. Nada do que for lançado agora será salvo. Recarregue a página em alguns instantes.",
+      easyClose = FALSE, footer = NULL
+    ))
   }
-  
-  # Gerar fixos ao mudar o mes (Relatorio)
-  observeEvent(input$filtro_mes, {
-    mes_ano <- as.Date(paste0("01/", input$filtro_mes), format="%d/%m/%Y")
-    gerar_fixos_do_mes(mes_ano)
-  })
-  
-  # Gerar fixos ao mudar o mes (Contas divididas), garante que fixos
-  # divididos ja estejam presentes mesmo sem passar pelo Relatorio
-  observeEvent(input$credito_venc, {
-    req(input$credito_venc != "Todos os meses")
-    mes_ano <- as.Date(paste0("01/", input$credito_venc), format="%d/%m/%Y")
-    gerar_fixos_do_mes(mes_ano)
-  })
-  
-  # Adicionar lancamento manual
-  observeEvent(input$adicionar, {
-    req(input$descricao, input$valor)
-    if (is.na(input$valor) || input$valor <= 0) {
-      showNotification("Informe um valor maior que zero.", type="warning"); return()
-    }
+  rv <- reactiveValues(
+    lanc = if (is.null(lanc0)) lanc_vazio() else lanc0,
+    inv  = if (is.null(inv0)) inv_vazio() else inv0
+  )
+  pend_excl_lanc <- reactiveVal(NULL)
+  pend_excl_inv  <- reactiveVal(NULL)
 
-    n_parcelas <- if (input$tipo == "Credito" && !is.null(input$parcelas)) {
-      max(1L, as.integer(input$parcelas))
-    } else {
-      1L
+  # ---------- seletores de mês (sempre atualizados com os meses existentes) ----
+  observe({
+    m  <- sort(unique(c(rv$lanc$mes, format(Sys.Date(), "%Y-%m"))), decreasing = TRUE)
+    ch <- c("Todos os meses" = "todos", setNames(m, mes_label(m)))
+    for (id in c("dash_mes", "lanc_mes", "div_mes")) {
+      sel <- isolate(input[[id]])
+      if (is.null(sel) || !sel %in% ch)
+        sel <- if (id == "lanc_mes") "todos" else format(Sys.Date(), "%Y-%m")
+      updateSelectInput(session, id, choices = ch, selected = sel)
     }
-
-    id_inicial <- if (nrow(rv$df)==0) 1L else max(rv$df$id)+1L
-
-    # Divide o valor total pelas parcelas, ajustando centavos na ultima
-    # parcela para que a soma bata exatamente com o valor informado.
-    valores_parcela <- if (n_parcelas > 1) {
-      base <- round(input$valor / n_parcelas, 2)
-      valores <- rep(base, n_parcelas)
-      valores[n_parcelas] <- round(input$valor - base * (n_parcelas - 1), 2)
-      valores
-    } else {
-      input$valor
-    }
-
-    novo <- tibble(
-      id           = seq(id_inicial, length.out = n_parcelas),
-      data         = as.Date(input$data),
-      descricao    = if (n_parcelas > 1) {
-        paste0(trimws(input$descricao), " (", seq_len(n_parcelas), "/", n_parcelas, ")")
-      } else {
-        trimws(input$descricao)
-      },
-      categoria    = if (input$tipo %in% receitas) "-" else input$categoria,
-      subcategoria = if (input$tipo %in% receitas) "Receita" else input$subcategoria,
-      tipo         = input$tipo,
-      cartao       = if (input$tipo=="Credito") input$cartao else "-",
-      vencimento   = if (input$tipo=="Credito") {
-        as.Date(input$vencimento) %m+% months(0:(n_parcelas-1))
-      } else {
-        as.Date(input$data)
-      },
-      valor        = as.numeric(valores_parcela),
-      origem       = "manual",
-      divisao      = if (input$tipo %in% c("Debito","Credito") && isTRUE(input$dividir)) input$divisao_pct else 0
-    )
-    rv$df <- bind_rows(rv$df, novo)
-    salvar_dados(rv$df)
-    msg <- if (n_parcelas > 1) {
-      paste0("'", trimws(input$descricao), "' adicionado em ", n_parcelas,
-             "x de ", fmt_brl(valores_parcela[1]), "!")
-    } else {
-      paste0("'", trimws(input$descricao), "' adicionado!")
-    }
-    showNotification(msg, type="message", duration=3)
-    updateTextInput(session, "descricao", value="")
-    updateNumericInput(session, "valor", value=NA)
-    updateNumericInput(session, "parcelas", value=1)
-    updateDateInput(session, "data", value=Sys.Date())
-  })
-  
-  # Adicionar fixo
-  observeEvent(input$adicionar_fixo, {
-    req(input$fixo_descricao, input$fixo_valor, input$fixo_dia, input$fixo_ate)
-    if (is.na(input$fixo_valor) || input$fixo_valor <= 0) {
-      showNotification("Informe um valor maior que zero.", type="warning"); return()
-    }
-    novo_fixo <- tibble(
-      id           = if (nrow(rv$fixos)==0) 1L else max(rv$fixos$id)+1L,
-      descricao    = trimws(input$fixo_descricao),
-      categoria    = if (input$fixo_tipo %in% receitas) "-" else input$fixo_categoria,
-      subcategoria = if (input$fixo_tipo %in% receitas) "Receita" else
-        if (is.null(input$fixo_subcategoria)) "Outros" else input$fixo_subcategoria,
-      tipo         = input$fixo_tipo,
-      cartao       = "-",
-      dia          = as.integer(input$fixo_dia),
-      mes_inicio   = as.Date(floor_date(Sys.Date(), "month")),
-      ate_mes      = as.Date(floor_date(input$fixo_ate, "month")),
-      valor        = as.numeric(input$fixo_valor),
-      divisao      = if (input$fixo_tipo == "Debito" && isTRUE(input$fixo_dividir)) input$fixo_divisao_pct else 0
-    )
-    rv$fixos <- bind_rows(rv$fixos, novo_fixo)
-    salvar_fixos(rv$fixos)
-    showNotification(paste0("'", novo_fixo$descricao, "' salvo como fixo!"),
-                     type="message", duration=3)
-    updateTextInput(session, "fixo_descricao", value="")
-    updateNumericInput(session, "fixo_valor", value=NA)
-  })
-  
-  # Excluir fixo
-  observeEvent(input$excluir_fixo, {
-    sel <- input$tabela_fixos_rows_selected
-    if (is.null(sel) || length(sel)==0) {
-      showNotification("Selecione uma linha para excluir.", type="warning"); return()
-    }
-    ids_excluir <- rv$fixos %>% slice(sel) %>% pull(id)
-    rv$fixos <- filter(rv$fixos, !id %in% ids_excluir)
-    salvar_fixos(rv$fixos)
-    showNotification("Fixo excluido.", type="message")
   })
 
-  # Editar fixo: abre modal preenchido com os dados da linha selecionada
-  observeEvent(input$editar_fixo, {
-    sel <- input$tabela_fixos_rows_selected
-    if (is.null(sel) || length(sel)==0) {
-      showNotification("Selecione uma linha para editar.", type="warning"); return()
-    }
-    linha <- rv$fixos %>% slice(sel)
-    editando_fixo_id(linha$id)
+  # =========================== LANÇAMENTOS ===================================
+  observeEvent(input$l_cat, {
+    updateSelectInput(session, "l_subcat", choices = SUBCATEGORIAS[[input$l_cat]])
+  })
 
-    showModal(modalDialog(
-      title = "Editar lancamento fixo",
-      textInput("edit_fixo_descricao", "Descricao", value = linha$descricao),
-      selectInput("edit_fixo_tipo", "Tipo",
-                  choices = c("Debito","Receita Fixa","Receita Eventual"),
-                  selected = linha$tipo),
-      conditionalPanel("input.edit_fixo_tipo == 'Debito'",
-        selectInput("edit_fixo_categoria", "Categoria", choices=CATEGORIAS,
-                    selected = if (linha$categoria %in% CATEGORIAS) linha$categoria else CATEGORIAS[1]),
-        uiOutput("edit_fixo_subcategoria_ui")),
-      conditionalPanel("input.edit_fixo_tipo == 'Debito'",
-        checkboxInput("edit_fixo_dividir", "Dividir com meu amor?", value = linha$divisao > 0),
-        conditionalPanel("input.edit_fixo_dividir == true",
-          sliderInput("edit_fixo_divisao_pct", "% que ela paga", min=5, max=100, step=5,
-                      value = if (linha$divisao > 0) linha$divisao else 50, post="%"))),
-      numericInput("edit_fixo_dia", "Dia do mes que cai", value = linha$dia, min=1, max=28, step=1),
-      dateInput("edit_fixo_ate", "Repetir ate o mes de", value = linha$ate_mes,
-                format="mm/yyyy", language="pt-BR"),
-      numericInput("edit_fixo_valor", "Valor (R$)", value = linha$valor, min=0.01, step=0.01),
-      div(class="alert alert-warning p-2 mt-2", style="font-size:.85rem;",
-          "Isso altera a regra do fixo dai pra frente. Lancamentos ja gerados em meses anteriores nao mudam."),
-      footer = tagList(
-        modalButton("Cancelar"),
-        actionButton("salvar_edicao_fixo", "Salvar", class="btn-primary")
+  # sugere automaticamente "Casa" para contas fixas e moradia
+  observe({
+    req(input$l_forma, input$l_subcat)
+    g <- if (input$l_forma == "Conta fixa" || input$l_subcat == "Moradia") "Casa" else "Cartão/demais compras"
+    updateRadioButtons(session, "l_grupo_sara", selected = g)
+  })
+
+  output$l_preview <- renderUI({
+    v <- input$l_valor
+    if (is.null(v) || is.na(v) || v <= 0) return(NULL)
+    itens <- list()
+    if (input$l_tipo == "Despesa") {
+      if (startsWith(input$l_forma, "Crédito") && isTRUE(input$l_parcelas > 1))
+        itens <- c(itens, list(paste0(input$l_parcelas, "x de ", brl(v / input$l_parcelas))))
+      if (!identical(input$l_ref, "nao"))
+        itens <- c(itens, list(paste0(input$l_ref, ": só referência, não entra no saldo nem nas contas divididas")))
+      else if (isTRUE(input$l_dividir))
+        itens <- c(itens, list(paste0("Parte da Sara: ", brl(v * input$l_pct / 100),
+                                      " | Minha parte: ", brl(v * (1 - input$l_pct / 100)))))
+      if (input$l_forma %in% FORMAS_FIXAS && isTRUE(input$l_repetir > 1))
+        itens <- c(itens, list(paste0("Será lançada em ", input$l_repetir, " meses seguidos")))
+    } else if (input$l_rec_tipo == "Receita fixa" && isTRUE(input$l_repetir > 1)) {
+      itens <- c(itens, list(paste0("Será lançada em ", input$l_repetir, " meses seguidos")))
+    }
+    if (!length(itens)) return(NULL)
+    div(class = "preview-box", lapply(itens, div))
+  })
+
+  observeEvent(input$l_salvar, {
+    v <- input$l_valor
+    if (is.null(v) || is.na(v) || v <= 0) {
+      showNotification("Informe um valor maior que zero.", type = "error"); return()
+    }
+    if (!length(input$l_data) || is.na(input$l_data)) {
+      showNotification("Informe a data.", type = "error"); return()
+    }
+    mes0  <- format(as.Date(input$l_data), "%Y-%m")
+    grupo <- novo_id()
+    desc  <- trimws(input$l_desc)
+
+    if (input$l_tipo == "Receita") {
+      if (desc == "") desc <- input$l_rec_tipo
+      n <- if (input$l_rec_tipo == "Receita fixa") max(1, as.integer(input$l_repetir), na.rm = TRUE) else 1
+      valores <- rep(v, n)
+      meses   <- mes_add(mes0, 0:(n - 1))
+      novo <- data.frame(
+        id = paste0(grupo, "_", seq_len(n)), grupo = grupo, data = as.Date(input$l_data), mes = meses,
+        tipo = "Receita", forma = input$l_rec_tipo, cartao = "", descricao = desc,
+        categoria = "Receita", subcategoria = "", valor = valores, parcela = "",
+        dividido = FALSE, grupo_sara = "", pct_sara = 0, valor_sara = 0, valor_meu = valores,
+        referencia = "", stringsAsFactors = FALSE
       )
+    } else {
+      if (desc == "") desc <- input$l_subcat
+      forma   <- input$l_forma
+      credito <- startsWith(forma, "Crédito")
+      if (credito) {
+        np <- max(1, as.integer(input$l_parcelas), na.rm = TRUE)
+        vp <- floor(v / np * 100) / 100
+        valores <- c(rep(vp, np - 1), round(v - vp * (np - 1), 2))
+        inicio  <- if (isTRUE(input$l_prox_fatura)) 1 else 0
+        meses   <- mes_add(mes0, inicio + 0:(np - 1))
+        parcela <- if (np > 1) paste0(seq_len(np), "/", np) else ""
+      } else {
+        nr <- if (forma %in% FORMAS_FIXAS) max(1, as.integer(input$l_repetir), na.rm = TRUE) else 1
+        valores <- rep(v, nr)
+        meses   <- mes_add(mes0, 0:(nr - 1))
+        parcela <- ""
+      }
+      cartao <- switch(forma,
+                       "Crédito - cartão"    = trimws(input$l_cartao),
+                       "Crédito - terceiros" = trimws(input$l_terceiro),
+                       "")
+      ref     <- if (isTRUE(input$l_ref %in% REFERENCIAS)) input$l_ref else ""
+      dividir <- isTRUE(input$l_dividir) && ref == ""
+      pct     <- if (dividir) input$l_pct else 0
+      v_sara  <- round(valores * pct / 100, 2)
+      novo <- data.frame(
+        id = paste0(grupo, "_", seq_along(valores)), grupo = grupo, data = as.Date(input$l_data), mes = meses,
+        tipo = "Despesa", forma = forma, cartao = cartao, descricao = desc,
+        categoria = input$l_cat, subcategoria = input$l_subcat, valor = valores, parcela = parcela,
+        dividido = dividir, grupo_sara = if (dividir) input$l_grupo_sara else "",
+        pct_sara = pct, valor_sara = v_sara, valor_meu = valores - v_sara,
+        referencia = ref, stringsAsFactors = FALSE
+      )
+    }
+
+    rv$lanc <- rbind(rv$lanc, novo)
+    if (!bloqueado) salvar_lanc(rv$lanc)
+    showNotification(paste0("Lançamento salvo (", nrow(novo), " registro(s))."), type = "message")
+
+    updateTextInput(session, "l_desc", value = "")
+    updateNumericInput(session, "l_valor", value = NA)
+    updateNumericInput(session, "l_parcelas", value = 1)
+    updateNumericInput(session, "l_repetir", value = 1)
+    updateCheckboxInput(session, "l_dividir", value = FALSE)
+    updateCheckboxInput(session, "l_prox_fatura", value = FALSE)
+    updateRadioButtons(session, "l_ref", selected = "nao")
+  })
+
+  lanc_filtrado <- reactive({
+    d <- filtra_mes(rv$lanc, input$lanc_mes)
+    d[order(d$mes, d$data, decreasing = TRUE), , drop = FALSE]
+  })
+
+  output$tab_lanc <- renderDT({
+    d <- lanc_filtrado()
+    tabela_dt(data.frame(
+      "Mês"          = mes_label(d$mes),
+      "Data"         = format(d$data, "%d/%m/%Y"),
+      "Tipo"         = d$tipo,
+      "Forma"        = ifelse(d$cartao != "", paste0(d$forma, " (", d$cartao, ")"), d$forma),
+      "Descrição"    = d$descricao,
+      "Categoria"    = ifelse(d$tipo == "Despesa", paste(d$categoria, "/", d$subcategoria), ""),
+      "Parcela"      = d$parcela,
+      "Valor"        = d$valor,
+      "Parte Sara"   = ifelse(d$dividido, d$valor_sara, NA),
+      "Referência"   = d$referencia,
+      check.names = FALSE
+    ), moeda = c("Valor", "Parte Sara"), selecao = "multiple", n = 15)
+  })
+
+  observeEvent(input$lanc_excluir, {
+    sel <- input$tab_lanc_rows_selected
+    if (!length(sel)) { showNotification("Selecione linhas na tabela.", type = "warning"); return() }
+    d   <- lanc_filtrado()
+    ids <- d$id[sel]
+    if (isTRUE(input$lanc_excluir_grupo)) ids <- rv$lanc$id[rv$lanc$grupo %in% d$grupo[sel]]
+    pend_excl_lanc(ids)
+    showModal(modalDialog(
+      title = "Confirmar exclusão",
+      paste0("Excluir ", length(ids), " registro(s)? Essa ação não pode ser desfeita."),
+      footer = tagList(modalButton("Cancelar"),
+                       actionButton("lanc_conf_excl", "Excluir", class = "btn-danger"))
     ))
   })
-
-  output$edit_fixo_subcategoria_ui <- renderUI({
-    req(input$edit_fixo_categoria)
-    choices <- if (input$edit_fixo_categoria == "Basico") SUBCATEGORIAS[1:5] else SUBCATEGORIAS[-c(1:5)]
-    sel <- isolate({
-      linha <- rv$fixos %>% filter(id == editando_fixo_id())
-      if (nrow(linha) > 0 && linha$subcategoria[1] %in% choices) linha$subcategoria[1] else choices[1]
-    })
-    selectInput("edit_fixo_subcategoria", "Subcategoria", choices=choices, selected=sel)
-  })
-
-  observeEvent(input$salvar_edicao_fixo, {
-    req(editando_fixo_id())
-    id_alvo <- editando_fixo_id()
-    if (is.na(input$edit_fixo_valor) || input$edit_fixo_valor <= 0) {
-      showNotification("Informe um valor maior que zero.", type="warning"); return()
-    }
-    rv$fixos <- rv$fixos %>%
-      mutate(
-        descricao = if_else(id == id_alvo, trimws(input$edit_fixo_descricao), descricao),
-        categoria = if_else(id == id_alvo,
-                             if (input$edit_fixo_tipo %in% receitas) "-" else input$edit_fixo_categoria,
-                             categoria),
-        subcategoria = if_else(id == id_alvo,
-                                if (input$edit_fixo_tipo %in% receitas) "Receita" else
-                                  if (is.null(input$edit_fixo_subcategoria)) "Outros" else input$edit_fixo_subcategoria,
-                                subcategoria),
-        tipo = if_else(id == id_alvo, input$edit_fixo_tipo, tipo),
-        dia = if_else(id == id_alvo, as.integer(input$edit_fixo_dia), dia),
-        ate_mes = if_else(id == id_alvo, as.Date(floor_date(input$edit_fixo_ate, "month")), ate_mes),
-        valor = if_else(id == id_alvo, as.numeric(input$edit_fixo_valor), valor),
-        divisao = if_else(id == id_alvo,
-                           if (input$edit_fixo_tipo == "Debito" && isTRUE(input$edit_fixo_dividir)) input$edit_fixo_divisao_pct else 0,
-                           divisao)
-      )
-    salvar_fixos(rv$fixos)
+  observeEvent(input$lanc_conf_excl, {
+    rv$lanc <- rv$lanc[!rv$lanc$id %in% pend_excl_lanc(), , drop = FALSE]
+    if (!bloqueado) salvar_lanc(rv$lanc)
     removeModal()
-    showNotification("Fixo atualizado!", type="message")
-  })
-  
-  # Excluir lancamento
-  observeEvent(input$limpar_sel, {
-    sel <- input$tabela_recente_rows_selected
-    if (is.null(sel) || length(sel)==0) {
-      showNotification("Selecione uma linha para excluir.", type="warning"); return()
-    }
-    ids_excluir <- rv$df %>% arrange(desc(data), desc(id)) %>% slice(sel) %>% pull(id)
-    rv$df <- filter(rv$df, !id %in% ids_excluir)
-    salvar_dados(rv$df)
-    showNotification("Lancamento excluido.", type="message")
+    showNotification("Registros excluídos.", type = "message")
   })
 
-  # Editar lancamento: abre modal preenchido com os dados da linha selecionada
-  observeEvent(input$editar_sel, {
-    sel <- input$tabela_recente_rows_selected
-    if (is.null(sel) || length(sel)==0) {
-      showNotification("Selecione uma linha para editar.", type="warning"); return()
+  # ---------- edição de um lançamento ----------
+  edit_id <- reactiveVal(NULL)
+
+  observeEvent(input$lanc_editar, {
+    sel <- input$tab_lanc_rows_selected
+    if (length(sel) != 1) {
+      showNotification("Selecione uma única linha na tabela para editar.", type = "warning"); return()
     }
-    linha <- rv$df %>% arrange(desc(data), desc(id)) %>% slice(sel)
-    editando_id(linha$id)
+    r <- lanc_filtrado()[sel, ]
+    edit_id(r$id)
+    n_grupo <- sum(rv$lanc$grupo == r$grupo)
+    despesa <- r$tipo == "Despesa"
+    cat0    <- if (r$categoria %in% names(SUBCATEGORIAS)) r$categoria else "Básico"
 
     showModal(modalDialog(
-      title = "Editar lancamento",
-      dateInput("edit_data", "Data", value = linha$data, format="dd/mm/yyyy", language="pt-BR"),
-      textInput("edit_descricao", "Descricao", value = linha$descricao),
-      selectInput("edit_tipo", "Tipo",
-                  choices = c("Debito","Credito","Receita Fixa","Receita Eventual"),
-                  selected = linha$tipo),
-      conditionalPanel("input.edit_tipo == 'Debito' || input.edit_tipo == 'Credito'",
-        selectInput("edit_categoria", "Categoria", choices=CATEGORIAS,
-                    selected = if (linha$categoria %in% CATEGORIAS) linha$categoria else CATEGORIAS[1]),
-        uiOutput("edit_subcategoria_ui")),
-      conditionalPanel("input.edit_tipo == 'Credito'",
-        selectInput("edit_cartao", "Tipo de Credito", choices=c("Cartao","Outros"),
-                    selected = if (linha$cartao %in% c("Cartao","Outros")) linha$cartao else "Cartao"),
-        dateInput("edit_vencimento", "Vencimento da fatura", value = linha$vencimento,
-                  format="dd/mm/yyyy", language="pt-BR")),
-      conditionalPanel("input.edit_tipo == 'Debito' || input.edit_tipo == 'Credito'",
-        checkboxInput("edit_dividir", "Dividir com meu amor?", value = linha$divisao > 0),
-        conditionalPanel("input.edit_dividir == true",
-          sliderInput("edit_divisao_pct", "% que ela paga", min=5, max=100, step=5,
-                      value = if (linha$divisao > 0) linha$divisao else 50, post="%"))),
-      numericInput("edit_valor", "Valor (R$)", value = linha$valor, min=0.01, step=0.01),
-      footer = tagList(
-        modalButton("Cancelar"),
-        actionButton("salvar_edicao", "Salvar", class="btn-primary")
-      )
-    ))
-  })
-
-  output$edit_subcategoria_ui <- renderUI({
-    req(input$edit_categoria)
-    choices <- if (input$edit_categoria == "Basico") SUBCATEGORIAS[1:5] else SUBCATEGORIAS[-c(1:5)]
-    sel <- isolate({
-      linha <- rv$df %>% filter(id == editando_id())
-      if (nrow(linha) > 0 && linha$subcategoria[1] %in% choices) linha$subcategoria[1] else choices[1]
-    })
-    selectInput("edit_subcategoria", "Subcategoria", choices=choices, selected=sel)
-  })
-
-  observeEvent(input$salvar_edicao, {
-    req(editando_id())
-    id_alvo <- editando_id()
-    if (is.na(input$edit_valor) || input$edit_valor <= 0) {
-      showNotification("Informe um valor maior que zero.", type="warning"); return()
-    }
-    rv$df <- rv$df %>%
-      mutate(
-        data = if_else(id == id_alvo, as.Date(input$edit_data), data),
-        descricao = if_else(id == id_alvo, trimws(input$edit_descricao), descricao),
-        categoria = if_else(id == id_alvo,
-                             if (input$edit_tipo %in% receitas) "-" else input$edit_categoria,
-                             categoria),
-        subcategoria = if_else(id == id_alvo,
-                                if (input$edit_tipo %in% receitas) "Receita" else input$edit_subcategoria,
-                                subcategoria),
-        tipo = if_else(id == id_alvo, input$edit_tipo, tipo),
-        cartao = if_else(id == id_alvo,
-                          if (input$edit_tipo == "Credito") input$edit_cartao else "-",
-                          cartao),
-        vencimento = if_else(id == id_alvo,
-                              if (input$edit_tipo == "Credito") as.Date(input$edit_vencimento) else as.Date(input$edit_data),
-                              vencimento),
-        valor = if_else(id == id_alvo, as.numeric(input$edit_valor), valor),
-        divisao = if_else(id == id_alvo,
-                           if (input$edit_tipo %in% c("Debito","Credito") && isTRUE(input$edit_dividir)) input$edit_divisao_pct else 0,
-                           divisao)
-      )
-    salvar_dados(rv$df)
-    removeModal()
-    showNotification("Lancamento atualizado!", type="message")
-  })
-  
-  # Tabela recente
-  output$tabela_recente <- renderDT({
-    rv$df %>%
-      arrange(desc(data), desc(id)) %>%
-      mutate(
-        DataOrd   = as.numeric(data),
-        Data      = format(data, "%d/%m/%Y"),
-        Vencimento = if_else(tipo=="Credito", format(vencimento,"%d/%m/%Y"), "-"),
-        Origem    = if_else(origem=="fixo", "Auto", "Manual"),
-        Divisao   = if_else(divisao > 0, paste0(divisao, "%"), "-"),
-        Valor     = fmt_brl(valor)
-      ) %>%
-      select(Data, Descricao=descricao, Subcategoria=subcategoria,
-             Tipo=tipo, Origem, `Valor (R$)`=Valor, Vencimento, `% Dela`=Divisao, DataOrd) %>%
-      datatable(selection="single", rownames=FALSE,
-                options=list(dom="ftp", pageLength=10,
-                             columnDefs=list(
-                               list(visible=FALSE, targets=8),
-                               list(orderData=8, targets=0)
-                             ),
-                             language=list(
-                               search="Buscar:",
-                               searchPlaceholder="Descricao, categoria, etc.",
-                               paginate=list(previous="Ant", `next`="Pro"),
-                               info="Mostrando _START_ a _END_ de _TOTAL_")))
-  })
-  
-  # Tabela fixos
-  output$tabela_fixos <- renderDT({
-    rv$fixos %>%
-      mutate(`Dia do mes`=dia, `Desde`=format(mes_inicio,"%m/%Y"),
-             `Ate`=format(ate_mes,"%m/%Y"), Valor=fmt_brl(valor),
-             `% Dela`=if_else(divisao > 0, paste0(divisao, "%"), "-")) %>%
-      select(Descricao=descricao, Subcategoria=subcategoria,
-             Tipo=tipo, `Dia do mes`, `Desde`, `Ate`, Valor, `% Dela`) %>%
-      datatable(selection="single", rownames=FALSE,
-                options=list(dom="t", pageLength=20))
-  })
-  
-  # Dados do mes
-  dados_mes <- reactive({
-    req(input$filtro_mes)
-    mes_ano <- as.Date(paste0("01/", input$filtro_mes), format="%d/%m/%Y")
-    rv$df %>%
-      filter(floor_date(vencimento,"month") == mes_ano) %>%
-      mutate(
-        # parte que voce efetivamente paga (desconta o que e dividido/reembolsado)
-        valor_pessoal = if_else(tipo %in% c("Debito","Credito"),
-                                valor * (1 - divisao/100),
-                                valor)
-      )
-  })
-  
-  # Resumo lateral
-  output$resumo_lateral <- renderUI({
-    df  <- dados_mes()
-    rec <- sum(df$valor[df$tipo %in% receitas], na.rm=TRUE)
-    des <- sum(df$valor_pessoal[df$tipo %in% c("Debito","Credito")], na.rm=TRUE)
-    gastos_totais_mes <- sum(df$valor[df$tipo %in% c("Debito","Credito")], na.rm=TRUE)
-    sal_mes <- rec - des
-    cartao_mes <- sum(df$valor[df$tipo == "Credito"], na.rm=TRUE)
-
-    movimentacoes_ate_hoje <- rv$df %>%
-      filter(as.Date(data) <= Sys.Date(), tipo %in% c("Debito", receitas))
-    saldo_atual_conta <- sum(movimentacoes_ate_hoje$valor[movimentacoes_ate_hoje$tipo %in% receitas], na.rm=TRUE) -
-      sum(movimentacoes_ate_hoje$valor[movimentacoes_ate_hoje$tipo == "Debito"], na.rm=TRUE)
-
-    # Saldo acumulado: soma receitas - despesas de todos os meses ate o mes selecionado (inclusive)
-    mes_ano <- as.Date(paste0("01/", input$filtro_mes), format="%d/%m/%Y")
-    historico <- rv$df %>%
-      filter(floor_date(vencimento, "month") <= mes_ano) %>%
-      mutate(
-        valor_pessoal = if_else(tipo %in% c("Debito","Credito"),
-                                 valor * (1 - divisao/100),
-                                 valor)
-      )
-    rec_acum <- sum(historico$valor[historico$tipo %in% receitas], na.rm=TRUE)
-    des_acum <- sum(historico$valor_pessoal[historico$tipo %in% c("Debito","Credito")], na.rm=TRUE)
-    sal_acum <- rec_acum - des_acum
-
-    kpi <- function(label, val, cor, subtexto=NULL) {
-      div(class="mb-3",
-          tags$small(class="text-muted", label),
-          tags$h5(class=paste("fw-bold", cor), fmt_brl(val)),
-          if (!is.null(subtexto)) tags$small(class="text-muted", subtexto))
-    }
-    tagList(
-      kpi("Receitas do mes", rec, "text-success"),
-      kpi("Gastos totais do mes", gastos_totais_mes, "text-danger",
-          "Inclui debito e credito, sem descontar divisoes."),
-      kpi(paste("Cartao de credito —", input$filtro_mes), cartao_mes, "text-warning",
-          "Compras com vencimento no mes selecionado."),
-      kpi("Saldo do mes", sal_mes, if(sal_mes>=0) "text-success" else "text-danger"),
-      kpi("Saldo atual da conta", saldo_atual_conta,
-          if(saldo_atual_conta>=0) "text-success" else "text-danger",
-          "Receitas menos debitos registrados ate hoje; nao inclui saldo inicial nem compras no cartao."),
-      hr(),
-      kpi("Saldo acumulado", sal_acum, if(sal_acum>=0) "text-success" else "text-danger",
-          paste0("Somando todos os meses ate ", input$filtro_mes)),
-      hr(),
-      tags$small(class="text-muted", paste0(nrow(df)," lancamentos no mes"))
-    )
-  })
-  
-  # Grafico fluxo
-  output$graf_fluxo <- renderPlot({
-    df <- dados_mes()
-    if (nrow(df)==0) return(NULL)
-    tibble(
-      Tipo  = c("Receita","Despesa"),
-      Total = c(
-        sum(df$valor[df$tipo %in% receitas], na.rm=TRUE),
-        sum(df$valor_pessoal[df$tipo %in% c("Debito","Credito")], na.rm=TRUE)
-      )
-    ) %>%
-      ggplot(aes(x=Tipo, y=Total, fill=Tipo)) +
-      geom_col(width=0.5, show.legend=FALSE) +
-      geom_text(aes(label=fmt_brl(Total)), vjust=-0.4,
-                fontface="bold", size=3.8, color="#333") +
-      scale_fill_manual(values=c(Receita=COR_RECEITA, Despesa=COR_DESPESA)) +
-      scale_y_continuous(expand=expansion(mult=c(0,.18)),
-                         labels=label_number(big.mark=".", decimal.mark=",")) +
-      labs(x=NULL, y="R$", title=paste("Fluxo -", input$filtro_mes)) +
-      tema_app
-  })
-  
-  # Grafico categorias
-  output$graf_cat <- renderPlot({
-    df <- dados_mes() %>% filter(tipo %in% c("Debito","Credito"))
-    if (nrow(df)==0) return(NULL)
-    df %>%
-      group_by(subcategoria) %>%
-      summarise(total=sum(valor_pessoal), .groups="drop") %>%
-      arrange(total) %>%
-      mutate(subcategoria=factor(subcategoria, levels=subcategoria),
-             pct=total/sum(total)) %>%
-      ggplot(aes(x=subcategoria, y=total, fill=subcategoria)) +
-      geom_col(width=0.65, show.legend=FALSE) +
-      geom_text(aes(label=paste0(fmt_brl(total),"\n(",
-                                 scales::percent(pct,accuracy=1),")")),
-                hjust=-0.05, size=2.9, color="#333", lineheight=1.1) +
-      scale_fill_manual(values=CORES_SUBCAT) +
-      scale_y_continuous(expand=expansion(mult=c(0,.35))) +
-      coord_flip() +
-      labs(x=NULL, y="R$", title="Despesas por Categoria") +
-      tema_app
-  })
-  
-  # Grafico historico
-  output$graf_historico <- renderPlot({
-    df <- rv$df
-    if (nrow(df)==0) return(NULL)
-    df %>%
-      mutate(
-        mes = floor_date(vencimento,"month"),
-        valor_pessoal = if_else(tipo %in% c("Debito","Credito"),
-                                valor * (1 - divisao/100),
-                                valor)
-      ) %>%
-      group_by(mes, tipo_grupo=if_else(tipo %in% receitas,"Receita","Despesa")) %>%
-      summarise(total=sum(valor_pessoal), .groups="drop") %>%
-      ggplot(aes(x=mes, y=total, color=tipo_grupo, group=tipo_grupo)) +
-      geom_line(linewidth=1.2) +
-      geom_point(size=3) +
-      scale_color_manual(values=c(Receita=COR_RECEITA, Despesa=COR_DESPESA), name=NULL) +
-      scale_x_date(date_breaks="1 month", date_labels="%b/%y") +
-      scale_y_continuous(labels=label_number(big.mark=".", decimal.mark=",")) +
-      labs(x=NULL, y="R$", title="Historico Mensal - Receitas vs Despesas") +
-      tema_app + theme(legend.position="top")
-  })
-  
-  # ── Dados do mes selecionado: todas as contas divididas (Debito e Credito) ──
-  # Debito filtra pela data da compra; Credito filtra pelo vencimento da fatura
-  # (mesmo criterio usado nos relatorios/graficos)
-  dados_fatura <- reactive({
-    req(input$credito_venc)
-    
-    base <- rv$df %>%
-      filter(tipo %in% c("Debito","Credito"), divisao > 0) %>%
-      mutate(mes_ref = if_else(tipo == "Debito",
-                               floor_date(data, "month"),
-                               floor_date(vencimento, "month")))
-    
-    if (input$credito_venc == "Todos os meses") {
-      base
-    } else {
-      mes_ano <- as.Date(paste0("01/", input$credito_venc), format="%d/%m/%Y")
-      base %>% filter(mes_ref == mes_ano)
-    }
-  })
-  
-  # ── Resumo das contas divididas ───────────────────────────
-  output$resumo_fatura <- renderUI({
-    df <- dados_fatura()
-    
-    total_dividido <- sum(df$valor, na.rm=TRUE)
-    total_ela       <- sum(df$valor * df$divisao / 100, na.rm=TRUE)
-    total_seu        <- total_dividido - total_ela
-    n_divididas      <- nrow(df)
-    
-    kpi <- function(label, val, cor, subtexto=NULL) {
-      div(class="mb-3",
-          tags$small(class="text-muted", label),
-          tags$h5(class=paste("fw-bold", cor), fmt_brl(val)),
-          if (!is.null(subtexto))
-            tags$small(class="text-muted", subtexto)
-      )
-    }
-    
-    tagList(
-      kpi("Total dividido",   total_dividido, "text-dark"),
-      kpi("Sua parte",        total_seu,      "text-primary"),
-      hr(),
-      div(class="card border-warning mb-2",
-          div(class="card-body p-3",
-              tags$p(class="text-muted small mb-1", "meu amor te deve"),
-              tags$h4(class="fw-bold text-warning mb-0", fmt_brl(total_ela)),
-              tags$small(class="text-muted",
-                         paste0(n_divididas, " conta(s) dividida(s)"))
-          )
+      title = paste("Editar", tolower(r$tipo)), easyClose = TRUE,
+      layout_columns(
+        col_widths = c(6, 6),
+        dateInput("e_data", "Data", value = r$data, format = "dd/mm/yyyy", language = "pt-BR"),
+        dateInput("e_mes", "Mês de referência", value = as.Date(paste0(r$mes, "-01")),
+                  format = "mm/yyyy", startview = "year", language = "pt-BR")
       ),
-      hr(),
-      tags$small(class="text-muted",
-                 paste0(nrow(df), " lancamento(s) dividido(s) no mes"))
-    )
-  })
-  
-  # ── Tabela de contas divididas ─────────────────────────────
-  output$tabela_credito <- renderDT({
-    df <- dados_fatura()
-    if (nrow(df) == 0) {
-      return(datatable(data.frame(Mensagem="Nenhuma conta dividida neste mes."),
-                       rownames=FALSE, options=list(dom="t")))
-    }
-    
-    df %>%
-      arrange(data) %>%
-      mutate(
-        Data        = format(data, "%d/%m/%Y"),
-        Vencimento  = if_else(tipo=="Credito", format(vencimento,"%d/%m/%Y"), "-"),
-        `Valor (R$)`= fmt_brl(valor),
-        `% Dela`    = paste0(divisao, "%"),
-        `Ela paga`  = fmt_brl(valor * divisao / 100),
-        `Voce paga` = fmt_brl(valor * (1 - divisao/100))
-      ) %>%
-      select(Data, Descricao=descricao, Tipo=tipo, Subcategoria=subcategoria,
-             `Valor (R$)`, `% Dela`, `Ela paga`, `Voce paga`, Vencimento) %>%
-      datatable(
-        rownames = FALSE,
-        options  = list(dom="tp", pageLength=20,
-                        language=list(
-                          paginate=list(previous="Ant", `next`="Pro"),
-                          info="Mostrando _START_ a _END_ de _TOTAL_")),
-        class = "stripe hover"
-      )
-  }, server = FALSE)  # server = FALSE: todas as linhas ficam no navegador (necessario p/ copiar na ordem da tela)
-
-  # Retorno do botao "Copiar" (JS em ui.R) da aba Divisao de bens
-  observeEvent(input$copia_resultado, {
-    r <- input$copia_resultado
-    if (isTRUE(r$ok)) {
-      showNotification(
-        paste0(r$linhas, " linha(s) e ", r$colunas, " coluna(s) copiadas."),
-        type = "message", duration = 3
-      )
-    } else {
-      msg <- switch(
-        r$motivo,
-        sem_colunas = "Selecione ao menos uma coluna para copiar.",
-        sem_dados   = "Nao ha linhas na tabela para copiar.",
-        sem_tabela  = "A tabela ainda nao carregou.",
-        "Nao foi possivel copiar. Verifique a permissao de area de transferencia do navegador."
-      )
-      showNotification(msg, type = "warning")
-    }
-  })
-
-  # ── Investimentos ──────────────────────────────────────────
-
-  observeEvent(input$adicionar_investimento, {
-    req(input$invest_descricao, input$invest_aportado)
-    if (is.na(input$invest_aportado) || input$invest_aportado <= 0) {
-      showNotification("Informe um valor aportado maior que zero.", type="warning"); return()
-    }
-    valor_atual_manual <- if (is.na(input$invest_atual) || input$invest_atual <= 0) {
-      NA_real_
-    } else {
-      as.numeric(input$invest_atual)
-    }
-    rentab <- if (is.na(input$invest_rentabilidade)) 0 else as.numeric(input$invest_rentabilidade)
-
-    novo_invest <- tibble(
-      id = if (nrow(rv$investimentos)==0) 1L else max(rv$investimentos$id)+1L,
-      data = as.Date(input$invest_data),
-      descricao = trimws(input$invest_descricao),
-      tipo = input$invest_tipo,
-      valor_aportado = as.numeric(input$invest_aportado),
-      rentabilidade_aa = rentab,
-      valor_atual = valor_atual_manual
-    )
-    rv$investimentos <- bind_rows(rv$investimentos, novo_invest)
-    salvar_investimentos(rv$investimentos)
-    showNotification(paste0("'", novo_invest$descricao, "' adicionado aos investimentos!"),
-                      type="message", duration=3)
-    updateTextInput(session, "invest_descricao", value="")
-    updateNumericInput(session, "invest_aportado", value=NA)
-    updateNumericInput(session, "invest_rentabilidade", value=NA)
-    updateNumericInput(session, "invest_atual", value=NA)
-  })
-
-  observeEvent(input$excluir_investimento, {
-    sel <- input$tabela_investimentos_rows_selected
-    if (is.null(sel) || length(sel)==0) {
-      showNotification("Selecione uma linha para excluir.", type="warning"); return()
-    }
-    ids_excluir <- rv$investimentos %>% arrange(desc(data)) %>% slice(sel) %>% pull(id)
-    rv$investimentos <- filter(rv$investimentos, !id %in% ids_excluir)
-    salvar_investimentos(rv$investimentos)
-    showNotification("Investimento excluido.", type="message")
-  })
-
-  observeEvent(input$editar_investimento, {
-    sel <- input$tabela_investimentos_rows_selected
-    if (is.null(sel) || length(sel)==0) {
-      showNotification("Selecione uma linha para editar.", type="warning"); return()
-    }
-    linha <- rv$investimentos %>% arrange(desc(data)) %>% slice(sel)
-    editando_invest_id(linha$id)
-
-    showModal(modalDialog(
-      title = "Editar investimento",
-      dateInput("edit_invest_data", "Data do aporte", value = linha$data,
-                format="dd/mm/yyyy", language="pt-BR"),
-      textInput("edit_invest_descricao", "Descricao", value = linha$descricao),
-      selectInput("edit_invest_tipo", "Tipo",
-                  choices = c("Renda Fixa","Fundos","Acoes","Cripto","Outros"),
-                  selected = linha$tipo),
-      numericInput("edit_invest_aportado", "Valor aportado (R$)",
-                   value = linha$valor_aportado, min=0.01, step=0.01),
-      numericInput("edit_invest_rentabilidade", "Rentabilidade (% ao ano)",
-                   value = if (is.na(linha$rentabilidade_aa)) NA else linha$rentabilidade_aa,
-                   min=-100, max=1000, step=0.1),
-      numericInput("edit_invest_atual", "Valor atual - manual (R$, opcional)",
-                   value = if (is.na(linha$valor_atual)) NA else linha$valor_atual,
-                   min=0.01, step=0.01),
-      div(class="alert alert-info p-2", style="font-size:.85rem;",
-          "Deixe 'Valor atual' em branco para usar a estimativa pela rentabilidade."),
-      footer = tagList(
-        modalButton("Cancelar"),
-        actionButton("salvar_edicao_investimento", "Salvar", class="btn-primary")
-      )
-    ))
-  })
-
-  observeEvent(input$salvar_edicao_investimento, {
-    req(editando_invest_id())
-    id_alvo <- editando_invest_id()
-    if (is.na(input$edit_invest_aportado) || input$edit_invest_aportado <= 0) {
-      showNotification("Informe um valor aportado maior que zero.", type="warning"); return()
-    }
-    rentab <- if (is.na(input$edit_invest_rentabilidade)) 0 else as.numeric(input$edit_invest_rentabilidade)
-    valor_atual_manual <- if (is.na(input$edit_invest_atual) || input$edit_invest_atual <= 0) {
-      NA_real_
-    } else {
-      as.numeric(input$edit_invest_atual)
-    }
-    rv$investimentos <- rv$investimentos %>%
-      mutate(
-        data = if_else(id == id_alvo, as.Date(input$edit_invest_data), data),
-        descricao = if_else(id == id_alvo, trimws(input$edit_invest_descricao), descricao),
-        tipo = if_else(id == id_alvo, input$edit_invest_tipo, tipo),
-        valor_aportado = if_else(id == id_alvo, as.numeric(input$edit_invest_aportado), valor_aportado),
-        rentabilidade_aa = if_else(id == id_alvo, rentab, rentabilidade_aa),
-        valor_atual = if_else(id == id_alvo, valor_atual_manual, valor_atual)
-      )
-    salvar_investimentos(rv$investimentos)
-    removeModal()
-    showNotification("Investimento atualizado!", type="message")
-  })
-
-  # Resgate: abre modal pra escolher valor e data do resgate
-  observeEvent(input$resgatar_investimento, {
-    sel <- input$tabela_investimentos_rows_selected
-    if (is.null(sel) || length(sel)==0) {
-      showNotification("Selecione uma linha para resgatar.", type="warning"); return()
-    }
-    linha <- rv$investimentos %>% arrange(desc(data)) %>% slice(sel)
-    editando_invest_id(linha$id)
-
-    valor_disponivel <- calcular_valor_estimado(linha$valor_aportado, linha$rentabilidade_aa,
-                                                 linha$data, linha$valor_atual)
-
-    showModal(modalDialog(
-      title = paste0("Resgatar — ", linha$descricao),
-      div(class="alert alert-info p-2 mb-2", style="font-size:.85rem;",
-          paste0("Valor estimado disponivel hoje: ", fmt_brl(valor_disponivel))),
-      dateInput("resgate_data", "Data do resgate", value=Sys.Date(),
-                format="dd/mm/yyyy", language="pt-BR"),
-      numericInput("resgate_valor", "Valor a resgatar (R$)",
-                   value = round(valor_disponivel, 2), min=0.01, step=0.01),
-      div(class="alert alert-warning p-2", style="font-size:.85rem;",
-          "Isso cria automaticamente um lancamento de Receita Eventual na aba Lancar. Se o valor resgatado cobrir o total disponivel, o investimento e removido da lista; caso contrario, o valor aportado restante e reduzido proporcionalmente."),
-      footer = tagList(
-        modalButton("Cancelar"),
-        actionButton("confirmar_resgate", "Confirmar resgate", class="btn-warning")
-      )
-    ))
-  })
-
-  observeEvent(input$confirmar_resgate, {
-    req(editando_invest_id())
-    id_alvo <- editando_invest_id()
-    linha <- rv$investimentos %>% filter(id == id_alvo)
-    if (nrow(linha) == 0) { removeModal(); return() }
-
-    if (is.na(input$resgate_valor) || input$resgate_valor <= 0) {
-      showNotification("Informe um valor de resgate maior que zero.", type="warning"); return()
-    }
-
-    valor_disponivel <- calcular_valor_estimado(linha$valor_aportado, linha$rentabilidade_aa,
-                                                 linha$data, linha$valor_atual)
-    valor_resgate <- min(input$resgate_valor, valor_disponivel)
-
-    # Cria o lancamento de Receita Eventual automaticamente
-    novo_lanc <- tibble(
-      id = if (nrow(rv$df)==0) 1L else max(rv$df$id)+1L,
-      data = as.Date(input$resgate_data),
-      descricao = paste0("Resgate - ", linha$descricao),
-      categoria = "-",
-      subcategoria = "Receita",
-      tipo = "Receita Eventual",
-      cartao = "-",
-      vencimento = as.Date(input$resgate_data),
-      valor = as.numeric(valor_resgate),
-      origem = "manual",
-      divisao = 0
-    )
-    rv$df <- bind_rows(rv$df, novo_lanc)
-    salvar_dados(rv$df)
-
-    # Atualiza ou remove o investimento
-    if (valor_resgate >= valor_disponivel - 0.005) {
-      rv$investimentos <- filter(rv$investimentos, id != id_alvo)
-    } else {
-      fracao_restante <- 1 - (valor_resgate / valor_disponivel)
-      rv$investimentos <- rv$investimentos %>%
-        mutate(
-          valor_aportado = if_else(id == id_alvo, valor_aportado * fracao_restante, valor_aportado),
-          valor_atual = if_else(id == id_alvo & !is.na(valor_atual), valor_atual * fracao_restante, valor_atual)
+      textInput("e_desc", "Descrição", r$descricao),
+      numericInput("e_valor",
+                   if (nzchar(r$parcela)) paste0("Valor desta parcela (", r$parcela, ")") else "Valor (R$)",
+                   r$valor, min = 0, step = 0.01),
+      if (!despesa) radioButtons("e_rec_tipo", "Tipo de receita", TIPOS_RECEITA, selected = r$forma, inline = TRUE),
+      if (despesa) tagList(
+        selectInput("e_forma", "Forma de pagamento", FORMAS_DESPESA, selected = r$forma),
+        conditionalPanel("input.e_forma.indexOf('Crédito') === 0",
+                         textInput("e_cartao", "Cartão / de quem é o cartão", r$cartao)),
+        radioButtons("e_cat", "Categoria", names(SUBCATEGORIAS), selected = cat0, inline = TRUE),
+        selectInput("e_subcat", "Subcategoria", SUBCATEGORIAS[[cat0]], selected = r$subcategoria),
+        radioButtons("e_ref", "Gasto só de referência (fora do saldo)?", c("Não" = "nao", REFERENCIAS),
+                     selected = if (r$referencia %in% REFERENCIAS) r$referencia else "nao", inline = TRUE),
+        conditionalPanel(
+          "input.e_ref == 'nao'",
+          checkboxInput("e_dividir", "Dividir com a Sara", r$dividido),
+          conditionalPanel(
+            "input.e_dividir",
+            sliderInput("e_pct", "Parte da Sara (%)", 0, 100, if (r$dividido) r$pct_sara else 50, step = 5),
+            radioButtons("e_grupo_sara", "Entra na conta de", GRUPOS_SARA,
+                         selected = if (r$grupo_sara %in% GRUPOS_SARA) r$grupo_sara else GRUPOS_SARA[2],
+                         inline = TRUE)
+          )
         )
+      ),
+      if (n_grupo > 1)
+        checkboxInput("e_grupo", paste0("Aplicar também às outras ", n_grupo - 1,
+                                        " parcelas/repetições (data e mês mudam só nesta linha)"), FALSE),
+      footer = tagList(modalButton("Cancelar"),
+                       actionButton("e_salvar", "Salvar alterações", icon = icon("check"), class = "btn-primary"))
+    ))
+  })
+
+  observeEvent(input$e_cat, {
+    ch  <- SUBCATEGORIAS[[input$e_cat]]
+    atual <- isolate(input$e_subcat)
+    updateSelectInput(session, "e_subcat", choices = ch,
+                      selected = if (isTRUE(atual %in% ch)) atual else ch[1])
+  })
+
+  observeEvent(input$e_salvar, {
+    req(edit_id())
+    d <- rv$lanc
+    i <- which(d$id == edit_id())
+    if (!length(i)) { removeModal(); return() }
+    v <- input$e_valor
+    if (is.null(v) || is.na(v) || v <= 0) {
+      showNotification("Informe um valor maior que zero.", type = "error"); return()
     }
-    salvar_investimentos(rv$investimentos)
+    alvo <- if (isTRUE(input$e_grupo)) which(d$grupo == d$grupo[i]) else i
+
+    desc <- trimws(input$e_desc)
+    if (nzchar(desc)) d$descricao[alvo] <- desc
+    d$valor[alvo] <- v
+    if (d$tipo[i] == "Receita") {
+      d$forma[alvo] <- input$e_rec_tipo
+    } else {
+      d$forma[alvo]        <- input$e_forma
+      d$cartao[alvo]       <- if (startsWith(input$e_forma, "Crédito")) trimws(input$e_cartao) else ""
+      d$categoria[alvo]    <- input$e_cat
+      d$subcategoria[alvo] <- input$e_subcat
+      ref     <- if (isTRUE(input$e_ref %in% REFERENCIAS)) input$e_ref else ""
+      d$referencia[alvo] <- ref
+      dividir <- isTRUE(input$e_dividir) && ref == ""
+      d$dividido[alvo]   <- dividir
+      d$pct_sara[alvo]   <- if (dividir) input$e_pct else 0
+      d$grupo_sara[alvo] <- if (dividir) input$e_grupo_sara else ""
+    }
+    d$valor_sara[alvo] <- round(d$valor[alvo] * d$pct_sara[alvo] / 100, 2)
+    d$valor_meu[alvo]  <- d$valor[alvo] - d$valor_sara[alvo]
+    if (length(input$e_data) && !is.na(input$e_data)) d$data[i] <- as.Date(input$e_data)
+    if (length(input$e_mes) && !is.na(input$e_mes))  d$mes[i]  <- format(as.Date(input$e_mes), "%Y-%m")
+
+    rv$lanc <- d
+    if (!bloqueado) salvar_lanc(rv$lanc)
     removeModal()
-    showNotification(paste0("Resgate de ", fmt_brl(valor_resgate), " lancado em Receita Eventual!"),
-                      type="message", duration=5)
+    showNotification(paste0("Lançamento atualizado (", length(alvo), " registro(s))."), type = "message")
   })
 
-  output$tabela_investimentos <- renderDT({
-    rv$investimentos %>%
-      arrange(desc(data)) %>%
-      mutate(
-        valor_estimado = calcular_valor_estimado(valor_aportado, rentabilidade_aa, data, valor_atual),
-        Data = format(data, "%d/%m/%Y"),
-        `Aportado (R$)` = fmt_brl(valor_aportado),
-        `Rentab. (% a.a.)` = if_else(is.na(rentabilidade_aa) | rentabilidade_aa == 0, "-",
-                                      paste0(rentabilidade_aa, "%")),
-        `Estimado hoje (R$)` = fmt_brl(valor_estimado),
-        `Rentab. acumulada` = paste0(round((valor_estimado/valor_aportado - 1) * 100, 1), "%")
-      ) %>%
-      select(Data, Descricao=descricao, Tipo=tipo,
-             `Aportado (R$)`, `Rentab. (% a.a.)`, `Estimado hoje (R$)`, `Rentab. acumulada`) %>%
-      datatable(selection="single", rownames=FALSE,
-                options=list(dom="tp", pageLength=15,
-                             language=list(
-                               paginate=list(previous="Ant", `next`="Pro"),
-                               info="Mostrando _START_ a _END_ de _TOTAL_")))
+  exportar_csv <- function(df, arquivo) {
+    con <- file(arquivo, open = "w", encoding = "UTF-8")
+    on.exit(close(con))
+    writeChar("﻿", con, eos = NULL)  # BOM para o Excel reconhecer acentos
+    write.csv2(df, con, row.names = FALSE)
+  }
+  output$bk_lanc <- downloadHandler(
+    filename = function() paste0("lancamentos_", Sys.Date(), ".csv"),
+    content  = function(file) exportar_csv(rv$lanc, file)
+  )
+
+  # ============================ DASHBOARD ====================================
+  valor_dash <- function(d) if (isTRUE(input$dash_minha_parte)) d$valor_meu else d$valor
+  # só o que entra na conta oficial (sem ticket alimentação e cartão do papi)
+  oficial <- function(d) d[d$referencia == "", , drop = FALSE]
+
+  dash <- reactive({
+    d <- oficial(filtra_mes(rv$lanc, input$dash_mes))
+    d$v <- valor_dash(d)
+    d
   })
 
-  output$graf_investimentos <- renderPlot({
-    df <- rv$investimentos
-    if (nrow(df) == 0) return(NULL)
-
-    df %>%
-      group_by(tipo) %>%
-      summarise(total = sum(valor_aportado), .groups="drop") %>%
-      arrange(total) %>%
-      mutate(tipo = factor(tipo, levels=tipo),
-             pct = total / sum(total)) %>%
-      ggplot(aes(x=tipo, y=total, fill=tipo)) +
-      geom_col(width=0.65, show.legend=FALSE) +
-      geom_text(aes(label=paste0(fmt_brl(total), " (", scales::percent(pct, accuracy=1), ")")),
-                hjust=-0.05, size=3.4, color="#333") +
-      scale_fill_manual(values=CORES_INVEST) +
-      scale_y_continuous(expand=expansion(mult=c(0,.35))) +
-      coord_flip() +
-      labs(x=NULL, y="R$",
-           title=paste0("Total investido: ", fmt_brl(sum(df$valor_aportado, na.rm=TRUE)))) +
-      tema_app
+  totais <- reactive({
+    d <- dash()
+    rec  <- sum(d$v[d$tipo == "Receita"])
+    desp <- sum(d$v[d$tipo == "Despesa"])
+    list(rec = rec, desp = desp, saldo = rec - desp,
+         sara = sum(d$valor_sara[d$tipo == "Despesa"]))
   })
+
+  output$vb_rec   <- renderText(brl(totais()$rec))
+  output$vb_desp  <- renderText(brl(totais()$desp))
+  output$vb_saldo <- renderText(brl(totais()$saldo))
+  output$vb_sara  <- renderText(brl(totais()$sara))
+
+  output$g_rec_desp <- renderPlotly({
+    t <- totais()
+    validate(need(t$rec + t$desp > 0, "Sem lançamentos no período."))
+    plot_ly(x = c("Receitas", "Despesas"), y = c(t$rec, t$desp), type = "bar",
+            marker = list(color = c(COR_REC, COR_DESP)),
+            text = brl(c(t$rec, t$desp)), textposition = "auto",
+            hoverinfo = "x+text") |>
+      layout_plot(xaxis = list(title = "", categoryorder = "array",
+                               categoryarray = c("Receitas", "Despesas")),
+                  yaxis = list(title = "", tickprefix = "R$ "))
+  })
+
+  output$g_subcat <- renderPlotly({
+    d <- dash(); d <- d[d$tipo == "Despesa", , drop = FALSE]
+    validate(need(nrow(d) > 0, "Sem despesas no período."))
+    ag <- aggregate(v ~ categoria + subcategoria, d, sum)
+    ag <- ag[order(ag$v), ]
+    cores <- unname(CORES_SUBCAT[ag$subcategoria])
+    cores[is.na(cores)] <- "#a8a2ad"
+    plot_ly(ag, x = ~v, y = ~subcategoria, type = "bar", orientation = "h",
+            marker = list(color = cores),
+            text = ~brl(v), textposition = "auto",
+            customdata = ~categoria,
+            hovertemplate = "%{y} (%{customdata}): %{text}<extra></extra>") |>
+      layout_plot(showlegend = FALSE,
+                  xaxis = list(title = "", tickprefix = "R$ "),
+                  yaxis = list(title = "", categoryorder = "array", categoryarray = ag$subcategoria))
+  })
+
+  output$g_cat <- renderPlotly({
+    d <- dash(); d <- d[d$tipo == "Despesa", , drop = FALSE]
+    validate(need(nrow(d) > 0, "Sem despesas no período."))
+    ag <- aggregate(v ~ categoria, d, sum)
+    plot_ly(ag, labels = ~categoria, values = ~v, type = "pie", hole = 0.55,
+            marker = list(colors = unname(c("Básico" = COR_BAS, "Extras" = COR_EXT)[ag$categoria])),
+            text = ~brl(v), textinfo = "label+percent",
+            hovertemplate = "%{label}: %{text}<extra></extra>", sort = FALSE) |>
+      layout_plot()
+  })
+
+  # ---------- gastos só de referência (fora do saldo) ----------
+  ref_dash <- reactive({
+    d <- filtra_mes(rv$lanc, input$dash_mes)
+    d[d$referencia != "", , drop = FALSE]
+  })
+  output$vb_ticket <- renderText(brl(sum(ref_dash()$valor[ref_dash()$referencia == "Ticket alimentação"])))
+  output$vb_papi   <- renderText(brl(sum(ref_dash()$valor[ref_dash()$referencia == "Cartão do papi"])))
+
+  output$g_hist <- renderPlotly({
+    d <- oficial(rv$lanc)
+    validate(need(nrow(d) > 0, "Sem lançamentos ainda."))
+    v     <- valor_dash(d)
+    meses <- sort(unique(d$mes))
+    rec   <- vapply(meses, function(m) sum(v[d$mes == m & d$tipo == "Receita"]), numeric(1))
+    desp  <- vapply(meses, function(m) sum(v[d$mes == m & d$tipo == "Despesa"]), numeric(1))
+    lab   <- mes_label(meses)
+    plot_ly(x = lab, y = rec, type = "scatter", mode = "lines+markers", name = "Receitas",
+            line = list(color = COR_REC, width = 3), marker = list(color = COR_REC, size = 7),
+            text = brl(rec), hoverinfo = "x+text+name") |>
+      add_trace(y = desp, name = "Despesas",
+                line = list(color = COR_DESP, width = 3), marker = list(color = COR_DESP, size = 7),
+                text = brl(desp)) |>
+      add_trace(y = rec - desp, name = "Saldo",
+                line = list(color = COR_SALDO, width = 2, dash = "dash"),
+                marker = list(color = COR_SALDO, size = 6),
+                text = brl(rec - desp)) |>
+      layout_plot(xaxis = list(title = "", categoryorder = "array", categoryarray = lab),
+                  yaxis = list(title = "", tickprefix = "R$ "))
+  })
+
+  # ========================= CONTAS DIVIDIDAS ================================
+  div_dados <- reactive({
+    d <- filtra_mes(rv$lanc, input$div_mes)
+    d <- d[d$tipo == "Despesa" & d$dividido & d$referencia == "", , drop = FALSE]
+    d[order(d$mes, d$data), , drop = FALSE]
+  })
+  div_casa   <- reactive({ d <- div_dados(); d[d$grupo_sara == "Casa", , drop = FALSE] })
+  div_outros <- reactive({ d <- div_dados(); d[d$grupo_sara != "Casa", , drop = FALSE] })
+
+  output$vb_div_casa   <- renderText(brl(sum(div_casa()$valor_sara)))
+  output$vb_div_outros <- renderText(brl(sum(div_outros()$valor_sara)))
+  output$vb_div_total  <- renderText(brl(sum(div_dados()$valor_sara)))
+
+  tabela_div <- function(d) {
+    tabela_dt(data.frame(
+      "Mês"         = mes_label(d$mes),
+      "Data"        = format(d$data, "%d/%m/%Y"),
+      "Descrição"   = d$descricao,
+      "Subcategoria" = d$subcategoria,
+      "Forma"       = ifelse(d$cartao != "", paste0(d$forma, " (", d$cartao, ")"), d$forma),
+      "Parcela"     = d$parcela,
+      "Valor total" = d$valor,
+      "% Sara"      = if (nrow(d)) paste0(d$pct_sara, "%") else character(0),
+      "Valor Sara"  = d$valor_sara,
+      check.names = FALSE
+    ), moeda = c("Valor total", "Valor Sara"), botoes = TRUE)
+  }
+  output$tab_div_casa   <- renderDT(tabela_div(div_casa()))
+  output$tab_div_outros <- renderDT(tabela_div(div_outros()))
+
+  output$whats_txt <- renderText({
+    m     <- input$div_mes
+    todos <- is.null(m) || m == "todos"
+    periodo <- if (todos) "todos os meses" else mes_label(m)
+    linhas <- function(x) {
+      if (!nrow(x)) return("_nada neste período_")
+      paste0("• ", x$descricao,
+             ifelse(x$parcela != "", paste0(" (", x$parcela, ")"), ""),
+             if (todos) paste0(" [", mes_label(x$mes), "]") else "",
+             ": ", brl(x$valor_sara))
+    }
+    casa <- div_casa(); outros <- div_outros()
+    paste(c(
+      paste0("*Contas divididas – ", periodo, "*"),
+      "",
+      "\U0001F3E0 *Casa*",
+      linhas(casa),
+      paste0("Subtotal: *", brl(sum(casa$valor_sara)), "*"),
+      "",
+      "\U0001F4B3 *Cartão / demais compras*",
+      linhas(outros),
+      paste0("Subtotal: *", brl(sum(outros$valor_sara)), "*"),
+      "",
+      paste0("\U0001F4B0 *Total a me enviar: ", brl(sum(casa$valor_sara) + sum(outros$valor_sara)), "*")
+    ), collapse = "\n")
+  })
+
+  # ========================== INVESTIMENTOS ==================================
+  observe({
+    nomes <- sort(unique(rv$inv$investimento))
+    updateSelectizeInput(session, "i_nome", choices = nomes,
+                         selected = isolate(input$i_nome),
+                         options = list(create = TRUE, placeholder = "Ex.: CDB Inter, Tesouro Selic"))
+  })
+
+  saldo_de <- function(nome) {
+    d <- rv$inv[rv$inv$investimento == nome, , drop = FALSE]
+    sum(ifelse(d$movimento == "Resgate", -d$valor, d$valor))
+  }
+
+  output$i_info <- renderUI({
+    req(input$i_nome)
+    s <- saldo_de(input$i_nome)
+    extra <- NULL
+    v <- input$i_valor
+    if (input$i_mov == "Rendimento" && input$i_rend_tipo == "pct" && isTRUE(!is.na(v)))
+      extra <- div(paste0("Rendimento calculado: ", brl(s * v / 100)))
+    div(class = "preview-box", div(paste0("Saldo atual de ", input$i_nome, ": ", brl(s))), extra)
+  })
+
+  observeEvent(input$i_salvar, {
+    nome <- trimws(input$i_nome)
+    v    <- input$i_valor
+    if (is.null(nome) || nome == "") { showNotification("Informe o investimento.", type = "error"); return() }
+    if (is.null(v) || is.na(v))      { showNotification("Informe o valor.", type = "error"); return() }
+    if (!length(input$i_data) || is.na(input$i_data)) {
+      showNotification("Informe a data.", type = "error"); return()
+    }
+    saldo <- saldo_de(nome)
+    mov   <- input$i_mov
+    if (mov == "Rendimento" && input$i_rend_tipo == "pct") v <- round(saldo * v / 100, 2)
+    if (mov != "Rendimento" && v <= 0) { showNotification("O valor deve ser maior que zero.", type = "error"); return() }
+    if (mov == "Rendimento" && v == 0) { showNotification("Rendimento igual a zero.", type = "error"); return() }
+    if (mov == "Resgate" && v > saldo + 1e-9) {
+      showNotification(paste0("Resgate maior que o saldo disponível (", brl(saldo), ")."), type = "error"); return()
+    }
+    novo <- data.frame(id = novo_id(), data = as.Date(input$i_data), investimento = nome,
+                       movimento = mov, valor = v, obs = trimws(input$i_obs),
+                       stringsAsFactors = FALSE)
+    rv$inv <- rbind(rv$inv, novo)
+    if (!bloqueado) salvar_inv(rv$inv)
+    showNotification(paste0(mov, " de ", brl(v), " registrado em ", nome, "."), type = "message")
+    updateNumericInput(session, "i_valor", value = NA)
+    updateTextInput(session, "i_obs", value = "")
+  })
+
+  resumo_inv <- reactive({
+    d <- rv$inv
+    if (!nrow(d)) return(NULL)
+    nomes <- sort(unique(d$investimento))
+    soma  <- function(n, mv) sum(d$valor[d$investimento == n & d$movimento == mv])
+    ap <- vapply(nomes, soma, numeric(1), mv = "Aporte")
+    re <- vapply(nomes, soma, numeric(1), mv = "Rendimento")
+    rg <- vapply(nomes, soma, numeric(1), mv = "Resgate")
+    data.frame(Investimento = nomes, Aportes = ap, Rendimentos = re, Resgates = rg,
+               Saldo = ap + re - rg,
+               "Rentabilidade" = ifelse(ap > 0, re / ap, NA),
+               check.names = FALSE, row.names = NULL)
+  })
+
+  output$vb_inv_saldo  <- renderText(brl(sum(resumo_inv()$Saldo)))
+  output$vb_inv_aporte <- renderText(brl(sum(resumo_inv()$Aportes)))
+  output$vb_inv_rend   <- renderText(brl(sum(resumo_inv()$Rendimentos)))
+  output$vb_inv_resg   <- renderText(brl(sum(resumo_inv()$Resgates)))
+
+  output$tab_inv_resumo <- renderDT({
+    r <- resumo_inv()
+    if (is.null(r)) r <- data.frame(Investimento = character(), Aportes = numeric(),
+                                    Rendimentos = numeric(), Resgates = numeric(),
+                                    Saldo = numeric(), Rentabilidade = numeric())
+    tabela_dt(r, moeda = c("Aportes", "Rendimentos", "Resgates", "Saldo")) |>
+      formatPercentage("Rentabilidade", 2, mark = ".", dec.mark = ",")
+  })
+
+  output$g_inv_evol <- renderPlotly({
+    d <- rv$inv
+    validate(need(nrow(d) > 0, "Nenhuma movimentação ainda."))
+    d$mes <- format(d$data, "%Y-%m")
+    d$sv  <- ifelse(d$movimento == "Resgate", -d$valor, d$valor)
+    primeiro <- min(d$mes); ultimo <- max(d$mes)
+    n_meses  <- (as.integer(substr(ultimo, 1, 4)) - as.integer(substr(primeiro, 1, 4))) * 12 +
+                as.integer(substr(ultimo, 6, 7)) - as.integer(substr(primeiro, 6, 7))
+    meses <- mes_add(primeiro, 0:n_meses)
+    lab   <- mes_label(meses)
+    nomes <- sort(unique(d$investimento))
+    p <- plot_ly()
+    for (i in seq_along(nomes)) {
+      di  <- d[d$investimento == nomes[i], ]
+      acc <- cumsum(vapply(meses, function(m) sum(di$sv[di$mes == m]), numeric(1)))
+      p <- add_trace(p, x = lab, y = acc, type = "scatter", mode = "lines", stackgroup = "um",
+                     name = nomes[i], line = list(color = PALETA_INV[(i - 1) %% length(PALETA_INV) + 1]),
+                     text = brl(acc), hoverinfo = "x+name+text")
+    }
+    layout_plot(p, xaxis = list(title = "", categoryorder = "array", categoryarray = lab),
+                yaxis = list(title = "", tickprefix = "R$ "))
+  })
+
+  output$g_inv_dist <- renderPlotly({
+    r <- resumo_inv()
+    validate(need(!is.null(r) && any(r$Saldo > 0), "Sem saldo investido."))
+    r <- r[r$Saldo > 0, ]
+    cores <- PALETA_INV[(match(r$Investimento, sort(unique(rv$inv$investimento))) - 1) %% length(PALETA_INV) + 1]
+    plot_ly(r, labels = ~Investimento, values = ~Saldo, type = "pie", hole = 0.55,
+            marker = list(colors = cores), text = ~brl(Saldo), textinfo = "percent",
+            hovertemplate = "%{label}: %{text}<extra></extra>", sort = FALSE) |>
+      layout_plot()
+  })
+
+  inv_ordenado <- reactive({
+    d <- rv$inv
+    d[order(d$data, decreasing = TRUE), , drop = FALSE]
+  })
+
+  output$tab_inv_mov <- renderDT({
+    d <- inv_ordenado()
+    tabela_dt(data.frame(
+      "Data" = format(d$data, "%d/%m/%Y"), "Investimento" = d$investimento,
+      "Movimentação" = d$movimento, "Valor" = d$valor, "Observação" = d$obs,
+      check.names = FALSE
+    ), moeda = "Valor", selecao = "multiple")
+  })
+
+  observeEvent(input$inv_excluir, {
+    sel <- input$tab_inv_mov_rows_selected
+    if (!length(sel)) { showNotification("Selecione linhas na tabela.", type = "warning"); return() }
+    pend_excl_inv(inv_ordenado()$id[sel])
+    showModal(modalDialog(
+      title = "Confirmar exclusão",
+      paste0("Excluir ", length(sel), " movimentação(ões)? Essa ação não pode ser desfeita."),
+      footer = tagList(modalButton("Cancelar"),
+                       actionButton("inv_conf_excl", "Excluir", class = "btn-danger"))
+    ))
+  })
+  observeEvent(input$inv_conf_excl, {
+    rv$inv <- rv$inv[!rv$inv$id %in% pend_excl_inv(), , drop = FALSE]
+    if (!bloqueado) salvar_inv(rv$inv)
+    removeModal()
+    showNotification("Movimentações excluídas.", type = "message")
+  })
+
+  output$bk_inv <- downloadHandler(
+    filename = function() paste0("investimentos_", Sys.Date(), ".csv"),
+    content  = function(file) exportar_csv(rv$inv, file)
+  )
 }

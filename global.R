@@ -1,11 +1,15 @@
-## Baixar e Carregar Pacotes ##
+# =============================================================================
+#  MINHAS FINANÇAS — App Shiny de gestão financeira pessoal
+#  Abas: Dashboard | Lançamentos | Contas divididas (Sara) | Investimentos
+#
+#  Estrutura: global.R + ui.R + server.R (deploy no Posit Connect Cloud via GitHub)
+#  Rodar localmente: shiny::runApp("caminho/da/pasta")
+# =============================================================================
+
 library(shiny)
 library(bslib)
-library(dplyr)
-library(ggplot2)
-library(scales)
 library(DT)
-library(lubridate)
+library(plotly)
 library(DBI)
 library(RPostgres)
 library(shinymanager)
@@ -22,16 +26,23 @@ CREDENCIAIS <- data.frame(
   stringsAsFactors = FALSE
 )
 
-DATA_FILE  <- "lancamentos.rds"
-FIXOS_FILE <- "fixos.rds"
-
 ## ── Persistencia: Supabase/Postgres (producao) ou .rds local (dev) ──────
 # No Connect Cloud, configure estas variaveis em Settings > Environment Variables:
 #   SUPABASE_HOST, SUPABASE_PORT, SUPABASE_DB, SUPABASE_USER, SUPABASE_PASSWORD
 # Se essas variaveis nao existirem (ex: rodando localmente com runApp()),
-# o app usa os arquivos .rds locais automaticamente.
-
+# o app usa os arquivos .rds locais (pasta "dados") automaticamente.
+#
+# Tabelas usadas no Supabase (se nao existirem, sao criadas no 1o salvamento):
+#   fin_lancamentos, fin_investimentos
 USA_SUPABASE <- nzchar(Sys.getenv("SUPABASE_HOST")) && nzchar(Sys.getenv("SUPABASE_PASSWORD"))
+
+TAB_LANC <- "fin_lancamentos"
+TAB_INV  <- "fin_investimentos"
+
+DIR_DADOS <- file.path(getwd(), "dados")
+if (!USA_SUPABASE) dir.create(DIR_DADOS, showWarnings = FALSE)
+ARQ_LANC <- file.path(DIR_DADOS, "lancamentos.rds")
+ARQ_INV  <- file.path(DIR_DADOS, "investimentos.rds")
 
 conectar_db <- function() {
   dbConnect(
@@ -44,219 +55,224 @@ conectar_db <- function() {
   )
 }
 
-carregar_dados <- function() {
-  if (USA_SUPABASE) {
-    df <- tryCatch({
-      con <- conectar_db()
-      on.exit(dbDisconnect(con))
-      dbGetQuery(con, "SELECT * FROM lancamentos ORDER BY id")
-    }, error = function(e) NULL)
+SUBCATEGORIAS <- list(
+  "Básico" = c("Moradia", "Saúde", "Transporte", "Alimentação"),
+  "Extras" = c("Comprinhas", "Presente", "Viagem", "Lazer", "Outros")
+)
+TIPOS_RECEITA  <- c("Receita fixa", "Receita eventual")
+FORMAS_DESPESA <- c("Débito", "Crédito - cartão", "Crédito - terceiros", "Conta fixa", "Despesa fixa")
+FORMAS_FIXAS   <- c("Conta fixa", "Despesa fixa")   # repetem por N meses
+GRUPOS_SARA    <- c("Casa", "Cartão/demais compras")
+# Gastos só de referência: ficam fora do saldo, receitas, despesas e contas divididas
+REFERENCIAS    <- c("Ticket alimentação", "Cartão do papi")
+CORES_REF      <- c("Ticket alimentação" = "#c9a227", "Cartão do papi" = "#2e5e3a")  # mostarda / verde escuro
 
-    if (is.null(df) || nrow(df) == 0) {
-      tibble(
-        id = integer(), data = as.Date(character()),
-        descricao = character(), categoria = character(),
-        subcategoria = character(), tipo = character(),
-        cartao = character(), vencimento = as.Date(character()),
-        valor = numeric(), origem = character(),
-        divisao = numeric()
-      )
-    } else {
-      df <- as_tibble(df)
-      df$data       <- as.Date(df$data)
-      df$vencimento <- as.Date(df$vencimento)
-      if (!"origem" %in% names(df)) df$origem <- "manual"
-      if (!"divisao" %in% names(df)) df$divisao <- 0
-      df
-    }
-  } else if (file.exists(DATA_FILE)) {
-    df <- readRDS(DATA_FILE)
-    if (!"origem" %in% names(df)) df$origem <- "manual"
-    if (!"divisao" %in% names(df)) df$divisao <- 0
-    df
-  } else {
-    tibble(
-      id = integer(), data = as.Date(character()),
-      descricao = character(), categoria = character(),
-      subcategoria = character(), tipo = character(),
-      cartao = character(), vencimento = as.Date(character()),
-      valor = numeric(), origem = character(),
-      divisao = numeric()
-    )
-  }
-}
-
-carregar_fixos <- function() {
-  if (USA_SUPABASE) {
-    df <- tryCatch({
-      con <- conectar_db()
-      on.exit(dbDisconnect(con))
-      dbGetQuery(con, "SELECT * FROM fixos ORDER BY id")
-    }, error = function(e) NULL)
-
-    if (is.null(df) || nrow(df) == 0) {
-      tibble(
-        id = integer(), descricao = character(),
-        categoria = character(), subcategoria = character(),
-        tipo = character(), cartao = character(),
-        dia = integer(), mes_inicio = as.Date(character()),
-        ate_mes = as.Date(character()),
-        valor = numeric(), divisao = numeric()
-      )
-    } else {
-      df <- as_tibble(df)
-      df$ate_mes <- as.Date(df$ate_mes)
-      if (!"divisao" %in% names(df)) df$divisao <- 0
-      if (!"mes_inicio" %in% names(df)) df$mes_inicio <- as.Date("2000-01-01")
-      df$mes_inicio <- as.Date(df$mes_inicio)
-      df
-    }
-  } else if (file.exists(FIXOS_FILE)) {
-    df <- readRDS(FIXOS_FILE)
-    if (!"divisao" %in% names(df)) df$divisao <- 0
-    if (!"mes_inicio" %in% names(df)) df$mes_inicio <- as.Date("2000-01-01")
-    df
-  } else {
-    tibble(
-      id = integer(), descricao = character(),
-      categoria = character(), subcategoria = character(),
-      tipo = character(), cartao = character(),
-      dia = integer(), mes_inicio = as.Date(character()),
-      ate_mes = as.Date(character()),
-      valor = numeric(), divisao = numeric()
-    )
-  }
-}
-
-salvar_dados <- function(df) {
-  if (USA_SUPABASE) {
-    con <- conectar_db()
-    on.exit(dbDisconnect(con))
-    dbExecute(con, "DELETE FROM lancamentos")
-    if (nrow(df) > 0) dbAppendTable(con, "lancamentos", df)
-  } else {
-    saveRDS(df, DATA_FILE)
-  }
-}
-
-salvar_fixos <- function(df) {
-  if (USA_SUPABASE) {
-    con <- conectar_db()
-    on.exit(dbDisconnect(con))
-    dbExecute(con, "DELETE FROM fixos")
-    if (nrow(df) > 0) dbAppendTable(con, "fixos", df)
-  } else {
-    saveRDS(df, FIXOS_FILE)
-  }
-}
-
-## ── Investimentos ────────────────────────────────────────────────────
-INVEST_FILE <- "investimentos.rds"
-
-carregar_investimentos <- function() {
-  if (USA_SUPABASE) {
-    df <- tryCatch({
-      con <- conectar_db()
-      on.exit(dbDisconnect(con))
-      dbGetQuery(con, "SELECT * FROM investimentos ORDER BY id")
-    }, error = function(e) NULL)
-
-    if (is.null(df) || nrow(df) == 0) {
-      tibble(
-        id = integer(), data = as.Date(character()),
-        descricao = character(), tipo = character(),
-        valor_aportado = numeric(), rentabilidade_aa = numeric(),
-        valor_atual = numeric()
-      )
-    } else {
-      df <- as_tibble(df)
-      df$data <- as.Date(df$data)
-      if (!"rentabilidade_aa" %in% names(df)) df$rentabilidade_aa <- 0
-      df
-    }
-  } else if (file.exists(INVEST_FILE)) {
-    df <- readRDS(INVEST_FILE)
-    if (!"rentabilidade_aa" %in% names(df)) df$rentabilidade_aa <- 0
-    df
-  } else {
-    tibble(
-      id = integer(), data = as.Date(character()),
-      descricao = character(), tipo = character(),
-      valor_aportado = numeric(), rentabilidade_aa = numeric(),
-      valor_atual = numeric()
-    )
-  }
-}
-
-salvar_investimentos <- function(df) {
-  if (USA_SUPABASE) {
-    con <- conectar_db()
-    on.exit(dbDisconnect(con))
-    dbExecute(con, "DELETE FROM investimentos")
-    if (nrow(df) > 0) dbAppendTable(con, "investimentos", df)
-  } else {
-    saveRDS(df, INVEST_FILE)
-  }
-}
-
-# Valor estimado na data de referencia (padrao hoje), via juros compostos
-# com base na rentabilidade ao ano. Se valor_atual (override manual) estiver
-# preenchido, ele prevalece sobre a estimativa.
-calcular_valor_estimado <- function(valor_aportado, rentabilidade_aa, data_aporte,
-                                     valor_atual = NA_real_, data_ref = Sys.Date()) {
-  dplyr::if_else(
-    !is.na(valor_atual),
-    valor_atual,
-    dplyr::if_else(
-      is.na(rentabilidade_aa) | rentabilidade_aa == 0,
-      valor_aportado,
-      valor_aportado * (1 + rentabilidade_aa/100) ^ (as.numeric(data_ref - data_aporte) / 365)
-    )
-  )
-}
-
-CATEGORIAS   <- c("Basico", "Extras")
-SUBCATEGORIAS <- c("Moradia","Alimentacao","Transporte","Saude","Educacao",
-                   "Lazer","Comprinhas","Assinaturas","Investimento","Outros")
-receitas <- c("Receita Fixa", "Receita Eventual")
-
-# Colunas da tabela da aba "Divisao de bens", na mesma ordem em que aparecem
-# (usada no seletor de colunas para copiar; os nomes precisam bater com o
-# select() de output$tabela_credito no server.R)
-COLUNAS_DIVISAO <- c("Data", "Descricao", "Tipo", "Subcategoria", "Valor (R$)",
-                     "% Dela", "Ela paga", "Voce paga", "Vencimento")
-
-## Paleta principal do app (#90d7ff, #c9f9ff, #bfd0e0, #b8b3be): variacoes
-## dentro da mesma familia azul / ciano / cinza-azulado / cinza-arroxeado,
-## com saturacao/contraste suficiente pra distinguir varias categorias.
+## Paleta do app (mesma do script anterior): azul / ciano / cinza-azulado /
+## cinza-arroxeado, com verde e vermelho para receita x despesa.
+COR_REC   <- "#3fae6a"
+COR_DESP  <- "#d1495b"
+COR_SALDO <- "#3f5f7a"
+COR_BAS   <- "#2e86ab"
+COR_EXT   <- "#9b8aa3"
 CORES_SUBCAT <- c(
-  Moradia="#2e86ab", Alimentacao="#5aa9c4", Transporte="#4fc3d9",
-  Saude="#9b8aa3", Educacao="#6b7f99", Lazer="#7eb8d4",
-  Comprinhas="#8a9bb0", Assinaturas="#3f5f7a",
-  Investimento="#705f78", Outros="#a8a2ad"
+  "Moradia" = "#2e86ab", "Alimentação" = "#5aa9c4", "Transporte" = "#4fc3d9",
+  "Saúde" = "#6b7f99", "Comprinhas" = "#8a9bb0", "Presente" = "#9b8aa3",
+  "Viagem" = "#705f78", "Lazer" = "#7eb8d4", "Outros" = "#a8a2ad"
+)
+PALETA_INV <- c("#2e86ab", "#4fc3d9", "#6b7f99", "#9b8aa3", "#a8a2ad",
+                "#5aa9c4", "#705f78", "#3f5f7a")
+
+TEMA_APP <- bs_theme(
+  version = 5, bootswatch = "flatly",
+  primary = "#3f5f7a", secondary = "#7a6f8a",
+  success = "#3fae6a", danger = "#d1495b", info = "#4fc3d9",
+  base_font = font_google("Inter"), heading_font = font_google("Inter")
 )
 
-# Verde e vermelho do grafico de Receita x Despesa — mantidos como estavam
-COR_RECEITA <- "#3fae6a"
-COR_DESPESA <- "#d1495b"
-
-# Cores para o grafico de distribuicao de investimentos por tipo
-CORES_INVEST <- c(
-  "Renda Fixa"="#2e86ab", "Fundos"="#4fc3d9", "Acoes"="#6b7f99",
-  "Cripto"="#9b8aa3", "Outros"="#a8a2ad"
+# -----------------------------------------------------------------------------
+# Funções auxiliares
+# -----------------------------------------------------------------------------
+lanc_vazio <- function() data.frame(
+  id = character(), grupo = character(), data = as.Date(character()),
+  mes = character(), tipo = character(), forma = character(),
+  cartao = character(), descricao = character(), categoria = character(),
+  subcategoria = character(), valor = numeric(), parcela = character(),
+  dividido = logical(), grupo_sara = character(), pct_sara = numeric(),
+  valor_sara = numeric(), valor_meu = numeric(), referencia = character(),
+  stringsAsFactors = FALSE
 )
 
-tema_app <- theme_minimal(base_family = "sans") +
-  theme(
-    plot.background = element_rect(fill="#f4fbfd", color=NA),
-    panel.background = element_rect(fill="#f4fbfd", color=NA),
-    panel.grid.minor = element_blank(),
-    panel.grid.major = element_line(color="#dce9ee"),
-    plot.title = element_text(face="bold", size=13, color="#2c3e50"),
-    axis.text = element_text(color="#5a6b73", size=10),
-    legend.background = element_rect(fill="#f4fbfd", color=NA)
-  )
+inv_vazio <- function() data.frame(
+  id = character(), data = as.Date(character()), investimento = character(),
+  movimento = character(), valor = numeric(), obs = character(),
+  stringsAsFactors = FALSE
+)
 
-fmt_brl <- function(x) {
-  paste0("R$ ", formatC(x, format="f", digits=2, big.mark=".", decimal.mark=","))
+# Garante colunas e tipos iguais ao modelo (o banco devolve tipos diferentes)
+padronizar <- function(df, modelo) {
+  if (is.null(df) || !nrow(df)) return(modelo)
+  df <- as.data.frame(df, stringsAsFactors = FALSE)
+  for (col in names(modelo)) {
+    x <- if (col %in% names(df)) df[[col]] else NA
+    df[[col]] <- switch(class(modelo[[col]])[1],
+      Date    = as.Date(x),
+      logical = as.logical(x),
+      numeric = as.numeric(x),
+      { x <- as.character(x); x[is.na(x)] <- ""; x }
+    )
+  }
+  rownames(df) <- NULL
+  df[, names(modelo), drop = FALSE]
 }
+
+# Le uma tabela. Retorna NULL se houver erro de conexao (para nao sobrescrever
+# o banco com uma tabela vazia por engano).
+ler_tabela <- function(tabela, arq, modelo) {
+  if (!USA_SUPABASE) {
+    return(if (file.exists(arq)) padronizar(readRDS(arq), modelo) else modelo)
+  }
+  tryCatch({
+    con <- conectar_db()
+    on.exit(dbDisconnect(con))
+    if (dbExistsTable(con, tabela)) padronizar(dbReadTable(con, tabela), modelo) else modelo
+  }, error = function(e) {
+    message("Erro ao ler ", tabela, ": ", conditionMessage(e))
+    NULL
+  })
+}
+
+# Grava a tabela inteira (apaga e reinsere dentro de uma transacao).
+escrever_tabela <- function(con, tabela, df) {
+  dbWithTransaction(con, {
+    if (dbExistsTable(con, tabela)) {
+      # cria no banco as colunas novas do app (ex.: "referencia") que ainda nao existem
+      novas <- setdiff(names(df), dbListFields(con, tabela))
+      for (col in novas) {
+        dbExecute(con, paste("ALTER TABLE", dbQuoteIdentifier(con, tabela),
+                             "ADD COLUMN", dbQuoteIdentifier(con, col), dbDataType(con, df[[col]])))
+      }
+      dbExecute(con, paste("DELETE FROM", dbQuoteIdentifier(con, tabela)))
+    } else {
+      dbCreateTable(con, tabela, df)
+      # bloqueia acesso pela API publica do Supabase (o app conecta direto e nao e afetado)
+      dbExecute(con, paste("ALTER TABLE", dbQuoteIdentifier(con, tabela), "ENABLE ROW LEVEL SECURITY"))
+    }
+    if (nrow(df)) dbAppendTable(con, tabela, df)
+  })
+}
+
+gravar_tabela <- function(df, tabela, arq) {
+  if (!USA_SUPABASE) { saveRDS(df, arq); return(invisible(TRUE)) }
+  tryCatch({
+    con <- conectar_db()
+    on.exit(dbDisconnect(con))
+    escrever_tabela(con, tabela, df)
+    invisible(TRUE)
+  }, error = function(e) {
+    showNotification(paste("Erro ao salvar no Supabase:", conditionMessage(e)),
+                     type = "error", duration = NULL)
+    invisible(FALSE)
+  })
+}
+
+carregar_lanc <- function() ler_tabela(TAB_LANC, ARQ_LANC, lanc_vazio())
+carregar_inv  <- function() ler_tabela(TAB_INV, ARQ_INV, inv_vazio())
+salvar_lanc   <- function(df) gravar_tabela(df, TAB_LANC, ARQ_LANC)
+salvar_inv    <- function(df) gravar_tabela(df, TAB_INV, ARQ_INV)
+novo_id  <- function() paste0(format(Sys.time(), "%Y%m%d%H%M%S"), sample(1000:9999, 1))
+
+brl <- function(x) {
+  x[is.na(x)] <- 0
+  paste0("R$ ", formatC(round(x, 2), format = "f", digits = 2,
+                        big.mark = ".", decimal.mark = ","))
+}
+
+MESES_ABREV <- c("Jan", "Fev", "Mar", "Abr", "Mai", "Jun",
+                 "Jul", "Ago", "Set", "Out", "Nov", "Dez")
+mes_label <- function(m) {
+  if (!length(m)) return(character(0))
+  paste0(MESES_ABREV[as.integer(substr(m, 6, 7))], "/", substr(m, 1, 4))
+}
+
+# soma n meses a um mês "AAAA-MM" (vetorizado em n)
+mes_add <- function(mes, n) {
+  a <- as.integer(substr(mes, 1, 4))
+  m <- as.integer(substr(mes, 6, 7)) - 1 + n
+  sprintf("%04d-%02d", a + m %/% 12, m %% 12 + 1)
+}
+
+filtra_mes <- function(df, m) {
+  if (is.null(m) || m == "todos") df else df[df$mes == m, , drop = FALSE]
+}
+
+DT_PT <- list(
+  search = "Buscar:", lengthMenu = "Mostrar _MENU_", info = "_START_–_END_ de _TOTAL_",
+  infoEmpty = "0 registros", infoFiltered = "(filtrado de _MAX_)",
+  zeroRecords = "Nenhum registro encontrado", emptyTable = "Nenhum registro",
+  paginate = list(first = "Primeira", last = "Última", `next` = "Próxima", previous = "Anterior"),
+  buttons = list(copy = "Copiar tabela", copyTitle = "Copiado!",
+                 copySuccess = list(`_` = "%d linhas copiadas", `1` = "1 linha copiada"))
+)
+
+tabela_dt <- function(df, moeda = NULL, selecao = "none", botoes = FALSE, n = 10) {
+  dom <- if (botoes) "Bfrtip" else "frtip"
+  dt <- datatable(
+    df, rownames = FALSE, selection = selecao,
+    extensions = if (botoes) "Buttons" else character(0),
+    options = list(
+      language = DT_PT, pageLength = n, dom = dom, scrollX = TRUE,
+      buttons = if (botoes) list(list(extend = "copy", text = "Copiar tabela")) else NULL
+    )
+  )
+  if (length(moeda)) dt <- formatCurrency(dt, moeda, "R$ ", mark = ".", dec.mark = ",")
+  dt
+}
+
+layout_plot <- function(p, ...) {
+  p |>
+    layout(separators = ",.", margin = list(t = 10, b = 10, l = 10, r = 10),
+           legend = list(orientation = "h", y = -0.15), ...) |>
+    config(displayModeBar = FALSE)
+}
+
+# JavaScript: copiar texto da mensagem
+JS <- r"(
+function copiarFallback(txt){
+  var ta = document.createElement('textarea');
+  ta.value = txt; ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.appendChild(ta); ta.select(); document.execCommand('copy');
+  document.body.removeChild(ta);
+}
+function copiarTexto(id, btn){
+  var txt = document.getElementById(id).innerText;
+  var feito = function(){
+    var original = btn.innerHTML; btn.innerHTML = 'Copiado!';
+    setTimeout(function(){ btn.innerHTML = original; }, 1500);
+  };
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(txt).then(feito, function(){ copiarFallback(txt); feito(); });
+  } else { copiarFallback(txt); feito(); }
+}
+)"
+
+CSS <- "
+.navbar .nav-link.active, .navbar .nav-link.show { color: #0d3350 !important; font-weight: 700; }
+/* quadros de valores (value boxes) mais baixos e compactos */
+.bslib-value-box { min-height: 0 !important; height: auto !important; }
+.bslib-value-box .value-box-grid { min-height: 0 !important; }
+.bslib-value-box .value-box-area { padding: .45rem 1rem !important; }
+.bslib-value-box .value-box-title { font-size: .85rem; margin-bottom: 0; }
+.bslib-value-box .value-box-value { font-size: 1.35rem; white-space: nowrap; margin-bottom: 0; }
+.bslib-value-box .value-box-showcase { max-width: 56px; padding: .45rem 0 .45rem 1rem !important; }
+.bslib-value-box .value-box-showcase i, .bslib-value-box .value-box-showcase svg {
+  font-size: 1.3rem !important; height: 1.3rem !important; width: auto !important; max-height: 1.3rem !important;
+}
+.barra-acoes { flex: 0 0 auto; }
+.barra-acoes .form-group { margin-bottom: 0; }
+.card-header .form-group { margin-bottom: 0; }
+.card-header { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
+#whats_txt { white-space: pre-wrap; background: #f4fbf6; border: 1px solid #cfe9d8;
+             font-family: inherit; font-size: .95rem; max-height: 420px; overflow-y: auto; }
+.preview-box { background: #f6f8fa; border-radius: .4rem; padding: .6rem .8rem;
+               font-size: .9rem; margin-bottom: .8rem; }
+"
