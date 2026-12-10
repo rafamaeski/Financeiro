@@ -403,29 +403,16 @@ server <- function(input, output, session) {
   # Resumo lateral
   output$resumo_lateral <- renderUI({
     df  <- dados_mes()
-    rec <- sum(df$valor[df$tipo %in% receitas], na.rm=TRUE)
-    des <- sum(df$valor_pessoal[df$tipo %in% c("Debito","Credito")], na.rm=TRUE)
     gastos_totais_mes <- sum(df$valor[df$tipo %in% c("Debito","Credito")], na.rm=TRUE)
-    sal_mes <- rec - des
     cartao_mes <- sum(df$valor[df$tipo == "Credito"], na.rm=TRUE)
 
-    movimentacoes_ate_hoje <- rv$df %>%
-      filter(as.Date(data) <= Sys.Date(), tipo %in% c("Debito", receitas))
-    saldo_atual_conta <- sum(movimentacoes_ate_hoje$valor[movimentacoes_ate_hoje$tipo %in% receitas], na.rm=TRUE) -
-      sum(movimentacoes_ate_hoje$valor[movimentacoes_ate_hoje$tipo == "Debito"], na.rm=TRUE)
-
-    # Saldo acumulado: soma receitas - despesas de todos os meses ate o mes selecionado (inclusive)
+    # O saldo leva adiante o resultado dos meses anteriores e soma o resultado deste mes.
     mes_ano <- as.Date(paste0("01/", input$filtro_mes), format="%d/%m/%Y")
     historico <- rv$df %>%
-      filter(floor_date(vencimento, "month") <= mes_ano) %>%
-      mutate(
-        valor_pessoal = if_else(tipo %in% c("Debito","Credito"),
-                                 valor * (1 - divisao/100),
-                                 valor)
-      )
-    rec_acum <- sum(historico$valor[historico$tipo %in% receitas], na.rm=TRUE)
-    des_acum <- sum(historico$valor_pessoal[historico$tipo %in% c("Debito","Credito")], na.rm=TRUE)
-    sal_acum <- rec_acum - des_acum
+      filter(floor_date(vencimento, "month") <= mes_ano)
+    recebimentos_acumulados <- sum(historico$valor[historico$tipo %in% receitas], na.rm=TRUE)
+    gastos_acumulados <- sum(historico$valor[historico$tipo %in% c("Debito","Credito")], na.rm=TRUE)
+    saldo_ate_mes <- recebimentos_acumulados - gastos_acumulados
 
     kpi <- function(label, val, cor, subtexto=NULL) {
       div(class="mb-3",
@@ -434,20 +421,13 @@ server <- function(input, output, session) {
           if (!is.null(subtexto)) tags$small(class="text-muted", subtexto))
     }
     tagList(
-      kpi("Receitas do mes", rec, "text-success"),
-      kpi("Gastos totais do mes", gastos_totais_mes, "text-danger",
+      kpi(paste("Saldo até", input$filtro_mes), saldo_ate_mes,
+          if(saldo_ate_mes>=0) "text-success" else "text-danger",
+          "Acumula o saldo anterior, recebimentos e gastos até esse mês; sem saldo inicial cadastrado."),
+      kpi("Despesas totais do mes", gastos_totais_mes, "text-danger",
           "Inclui debito e credito, sem descontar divisoes."),
       kpi(paste("Cartao de credito —", input$filtro_mes), cartao_mes, "text-warning",
-          "Compras com vencimento no mes selecionado."),
-      kpi("Saldo do mes", sal_mes, if(sal_mes>=0) "text-success" else "text-danger"),
-      kpi("Saldo atual da conta", saldo_atual_conta,
-          if(saldo_atual_conta>=0) "text-success" else "text-danger",
-          "Receitas menos debitos registrados ate hoje; nao inclui saldo inicial nem compras no cartao."),
-      hr(),
-      kpi("Saldo acumulado", sal_acum, if(sal_acum>=0) "text-success" else "text-danger",
-          paste0("Somando todos os meses ate ", input$filtro_mes)),
-      hr(),
-      tags$small(class="text-muted", paste0(nrow(df)," lancamentos no mes"))
+          "Compras com vencimento no mes selecionado.")
     )
   })
   
