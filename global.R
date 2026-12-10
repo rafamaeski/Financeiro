@@ -9,48 +9,29 @@ library(lubridate)
 library(DBI)
 library(RPostgres)
 library(shinymanager)
-library(readxl)
-
-## ── Configuracao para uso local ou hospedado ─────────────────────────
-# Para publicar, configure APP_HOSTED=true e as variaveis abaixo no painel
-# do servico de hospedagem. Nunca coloque senhas diretamente neste arquivo.
-#   APP_USER, APP_PASSWORD
-#   SUPABASE_HOST, SUPABASE_PORT, SUPABASE_DB, SUPABASE_USER, SUPABASE_PASSWORD
-# Localmente, sem APP_HOSTED=true, o app permite o acesso de desenvolvimento.
-APP_HOSTED <- tolower(Sys.getenv("APP_HOSTED", "false")) %in% c("true", "1", "yes")
-
-variaveis_obrigatorias_online <- c("APP_USER", "APP_PASSWORD", "SUPABASE_HOST",
-                                   "SUPABASE_USER", "SUPABASE_PASSWORD")
-faltando_online <- variaveis_obrigatorias_online[!nzchar(Sys.getenv(variaveis_obrigatorias_online))]
-if (APP_HOSTED && length(faltando_online)) {
-  stop(paste("Configure as variaveis de ambiente para hospedagem:",
-             paste(faltando_online, collapse=", ")), call.=FALSE)
-}
 
 ## ── Login do app ──────────────────────────────────────────────────────
+# No Connect Cloud, configure em Settings > Environment Variables:
 #   APP_USER     -> nome de usuario para login
 #   APP_PASSWORD -> senha para login
 # Se essas variaveis nao existirem (ex: rodando localmente com runApp()),
 # usa um usuario/senha padrao soh para nao travar o desenvolvimento local.
 CREDENCIAIS <- data.frame(
-  user     = Sys.getenv("APP_USER", if (APP_HOSTED) "" else "admin"),
-  password = Sys.getenv("APP_PASSWORD", if (APP_HOSTED) "" else "admin"),
+  user     = Sys.getenv("APP_USER", "admin"),
+  password = Sys.getenv("APP_PASSWORD", "admin"),
   stringsAsFactors = FALSE
 )
 
 DATA_FILE  <- "lancamentos.rds"
 FIXOS_FILE <- "fixos.rds"
 
-## ── Persistencia: Supabase/Postgres online ou .rds local ───────────────
+## ── Persistencia: Supabase/Postgres (producao) ou .rds local (dev) ──────
 # No Connect Cloud, configure estas variaveis em Settings > Environment Variables:
 #   SUPABASE_HOST, SUPABASE_PORT, SUPABASE_DB, SUPABASE_USER, SUPABASE_PASSWORD
 # Se essas variaveis nao existirem (ex: rodando localmente com runApp()),
 # o app usa os arquivos .rds locais automaticamente.
 
 USA_SUPABASE <- nzchar(Sys.getenv("SUPABASE_HOST")) && nzchar(Sys.getenv("SUPABASE_PASSWORD"))
-if (APP_HOSTED && !USA_SUPABASE) {
-  stop("Modo hospedado exige conexao configurada com o Supabase.", call.=FALSE)
-}
 
 conectar_db <- function() {
   dbConnect(
@@ -69,9 +50,9 @@ carregar_dados <- function() {
       con <- conectar_db()
       on.exit(dbDisconnect(con))
       dbGetQuery(con, "SELECT * FROM lancamentos ORDER BY id")
-    }, error = function(e) stop(paste("Falha ao ler lancamentos no Supabase:", conditionMessage(e)), call.=FALSE))
+    }, error = function(e) NULL)
 
-    if (nrow(df) == 0) {
+    if (is.null(df) || nrow(df) == 0) {
       tibble(
         id = integer(), data = as.Date(character()),
         descricao = character(), categoria = character(),
@@ -111,9 +92,9 @@ carregar_fixos <- function() {
       con <- conectar_db()
       on.exit(dbDisconnect(con))
       dbGetQuery(con, "SELECT * FROM fixos ORDER BY id")
-    }, error = function(e) stop(paste("Falha ao ler fixos no Supabase:", conditionMessage(e)), call.=FALSE))
+    }, error = function(e) NULL)
 
-    if (nrow(df) == 0) {
+    if (is.null(df) || nrow(df) == 0) {
       tibble(
         id = integer(), descricao = character(),
         categoria = character(), subcategoria = character(),
@@ -178,9 +159,9 @@ carregar_investimentos <- function() {
       con <- conectar_db()
       on.exit(dbDisconnect(con))
       dbGetQuery(con, "SELECT * FROM investimentos ORDER BY id")
-    }, error = function(e) stop(paste("Falha ao ler investimentos no Supabase:", conditionMessage(e)), call.=FALSE))
+    }, error = function(e) NULL)
 
-    if (nrow(df) == 0) {
+    if (is.null(df) || nrow(df) == 0) {
       tibble(
         id = integer(), data = as.Date(character()),
         descricao = character(), tipo = character(),
@@ -234,9 +215,9 @@ calcular_valor_estimado <- function(valor_aportado, rentabilidade_aa, data_aport
   )
 }
 
-CATEGORIAS   <- c("Básicos", "Extras")
-SUBCATEGORIAS <- c("Moradia", "Saúde", "Alimentação", "Transporte",
-                   "Comprinhas", "Presentes", "Lazer", "Viagem", "Outros")
+CATEGORIAS   <- c("Basico", "Extras")
+SUBCATEGORIAS <- c("Moradia","Alimentacao","Transporte","Saude","Educacao",
+                   "Lazer","Comprinhas","Assinaturas","Investimento","Outros")
 receitas <- c("Receita Fixa", "Receita Eventual")
 
 # Colunas da tabela da aba "Divisao de bens", na mesma ordem em que aparecem
@@ -249,13 +230,10 @@ COLUNAS_DIVISAO <- c("Data", "Descricao", "Tipo", "Subcategoria", "Valor (R$)",
 ## dentro da mesma familia azul / ciano / cinza-azulado / cinza-arroxeado,
 ## com saturacao/contraste suficiente pra distinguir varias categorias.
 CORES_SUBCAT <- c(
-  Moradia="#2e86ab", `Alimentação`="#5aa9c4", Transporte="#4fc3d9",
-  `Saúde`="#9b8aa3", Presentes="#6b7f99", Lazer="#7eb8d4",
-  Viagem="#90d7ff",
-  Comprinhas="#8a9bb0", Outros="#a8a2ad",
-  # Mantém as cores de categorias antigas que possam existir nos dados salvos.
-  Alimentacao="#5aa9c4", Saude="#9b8aa3", Educacao="#6b7f99",
-  Assinaturas="#3f5f7a", Investimento="#705f78"
+  Moradia="#2e86ab", Alimentacao="#5aa9c4", Transporte="#4fc3d9",
+  Saude="#9b8aa3", Educacao="#6b7f99", Lazer="#7eb8d4",
+  Comprinhas="#8a9bb0", Assinaturas="#3f5f7a",
+  Investimento="#705f78", Outros="#a8a2ad"
 )
 
 # Verde e vermelho do grafico de Receita x Despesa — mantidos como estavam
