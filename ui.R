@@ -170,6 +170,27 @@ ui_app <- fluidPage(
       )
     )
   ),
+  tabPanel("Importar extrato", icon=icon("file-import"), br(),
+    p(class="text-muted", "Importe um extrato OFX ou XLSX, confira a prévia e só então grave os lançamentos."),
+    fileInput("arquivo_extrato", "Arquivo OFX ou XLSX", accept=c(".ofx", ".OFX", ".xlsx", ".XLSX")),
+    uiOutput("xlsx_mapeamento"),
+    fluidRow(
+      column(3, selectInput("import_tipo_despesa", "Classificar despesas como",
+                            choices=c("Débito em conta"="Debito", "Compra no crédito"="Credito"), selected="Debito")),
+      column(3, selectInput("import_categoria", "Categoria dos itens selecionados",
+                            choices=CATEGORIAS, selected="Extras")),
+      column(3, uiOutput("import_subcategoria_ui")),
+      column(3, checkboxInput("import_dividir", "Dividir despesas com Sara", FALSE),
+             conditionalPanel("input.import_dividir == true",
+               sliderInput("import_divisao_pct", "Parte da Sara", min=5, max=100, value=50, step=5, post="%")))
+    ),
+    actionButton("aplicar_classificacao_importacao", "Aplicar aos itens selecionados", class="btn-outline-primary"),
+    br(), br(),
+    DTOutput("preview_extrato"),
+    checkboxInput("importar_duplicados", "Incluir possíveis duplicatas", FALSE),
+    actionButton("confirmar_importacao", "Importar lançamentos válidos", class="btn-primary"),
+    uiOutput("status_importacao")
+  ),
   tabPanel("Com Sara", icon = icon("people-arrows"),
             br(),
             layout_columns(col_widths = c(3, 9),

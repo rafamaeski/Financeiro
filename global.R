@@ -9,6 +9,7 @@ library(lubridate)
 library(DBI)
 library(RPostgres)
 library(shinymanager)
+library(readxl)
 
 ## ── Login do app ──────────────────────────────────────────────────────
 # No Connect Cloud, configure em Settings > Environment Variables:

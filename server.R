@@ -11,6 +11,265 @@ server <- function(input, output, session) {
   editando_fixo_id  <- reactiveVal(NULL)
   editando_invest_id <- reactiveVal(NULL)
 
+  # Importação de OFX e XLSX. Os dados são normalizados para as colunas
+  # existentes em lancamentos; nenhuma coluna do Supabase é renomeada.
+  planilha_importacao <- reactiveVal(NULL)
+  previa_importacao <- reactiveVal(NULL)
+
+  normalizar_texto_importacao <- function(x) {
+    x <- iconv(as.character(x), from="", to="ASCII//TRANSLIT")
+    x[is.na(x)] <- ""
+    toupper(gsub("[^A-Z0-9]", "", x))
+  }
+
+  parsear_data_importacao <- function(x) {
+    if (inherits(x, "Date")) return(as.Date(x))
+    if (inherits(x, c("POSIXct", "POSIXlt"))) return(as.Date(x))
+    if (is.numeric(x)) return(as.Date(x, origin="1899-12-30"))
+    x <- trimws(as.character(x))
+    x <- sub("[ T].*$", "", x)
+    out <- as.Date(rep(NA_character_, length(x)))
+    for (fmt in c("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%d/%m/%y", "%d-%m-%y", "%Y%m%d")) {
+      pendente <- is.na(out) & !is.na(x) & nzchar(x)
+      if (!any(pendente)) break
+      out[pendente] <- as.Date(x[pendente], format=fmt)
+    }
+    out
+  }
+
+  parsear_valor_importacao <- function(x) {
+    if (is.numeric(x)) return(as.numeric(x))
+    vapply(as.character(x), function(valor) {
+      if (is.na(valor) || !nzchar(trimws(valor))) return(NA_real_)
+      s <- trimws(gsub("\u00a0", " ", valor, fixed=TRUE))
+      negativo <- grepl("^\\s*-|-$|^\\(.*\\)$", s)
+      s <- gsub("[^0-9,.]", "", s)
+      if (!nzchar(s)) return(NA_real_)
+      if (grepl(",", s, fixed=TRUE) && grepl("\\.", s)) {
+        if (regexpr(",[^,]*$", s)[1] > regexpr("\\.[^.]*$", s)[1]) {
+          s <- gsub("\\.", "", s)
+          s <- sub(",", ".", s, fixed=TRUE)
+        } else {
+          s <- gsub(",", "", s, fixed=TRUE)
+        }
+      } else if (grepl(",", s, fixed=TRUE)) {
+        s <- sub(",", ".", s, fixed=TRUE)
+      }
+      n <- suppressWarnings(as.numeric(s))
+      if (is.na(n)) return(NA_real_)
+      if (negativo) -abs(n) else n
+    }, numeric(1))
+  }
+
+  preparar_previa_importacao <- function(data, descricao, valor, tipo_origem=NULL,
+                                          fonte="importado_xlsx", ids_origem=NULL) {
+    data <- parsear_data_importacao(data)
+    descricao <- trimws(as.character(descricao))
+    valor <- parsear_valor_importacao(valor)
+    n <- max(length(data), length(descricao), length(valor))
+    data <- rep(data, length.out=n)
+    descricao <- rep(descricao, length.out=n)
+    valor <- rep(valor, length.out=n)
+    tipo_origem <- if (is.null(tipo_origem)) rep("", n) else rep(as.character(tipo_origem), length.out=n)
+    ids_origem <- if (is.null(ids_origem)) rep("", n) else rep(as.character(ids_origem), length.out=n)
+
+    tipo_norm <- normalizar_texto_importacao(tipo_origem)
+    renda <- valor > 0
+    renda[is.na(renda)] <- FALSE
+    renda[grepl("ENTRADA|RECEITA|DEPOSITO|SALARIO|RECEBIMENTO|ESTORNO", tipo_norm)] <- TRUE
+    renda[grepl("DEBITO|DESPESA|SAIDA|PAGAMENTO|COMPRA|SAQUE|TARIFA", tipo_norm)] <- FALSE
+    tipo_gasto <- if (is.null(input$import_tipo_despesa)) "Debito" else input$import_tipo_despesa
+    tipo <- ifelse(renda, "Receita Eventual", tipo_gasto)
+    categoria <- ifelse(renda, "-", "Extras")
+    subcategoria <- ifelse(renda, "Receita", "Outros")
+    origem <- rep(fonte, n)
+    tem_id <- !is.na(ids_origem) & nzchar(ids_origem)
+    origem[tem_id & fonte == "OFX"] <- paste0("OFXID:", ids_origem[tem_id & fonte == "OFX"])
+    if (fonte == "OFX") origem[!tem_id] <- "importado_ofx"
+
+    out <- data.frame(
+      data=data, descricao=descricao, tipo=tipo, categoria=categoria,
+      subcategoria=subcategoria, valor=abs(valor), cartao="-", vencimento=data,
+      origem=origem, divisao=0, valido=!is.na(data) & !is.na(valor) & !is.na(descricao) & nzchar(descricao),
+      duplicado=FALSE, status="Pronto", stringsAsFactors=FALSE
+    )
+    out$status[!out$valido] <- "Revisar data, descrição ou valor"
+
+    chave <- function(df) {
+      desc <- normalizar_texto_importacao(df$descricao)
+      classe <- ifelse(df$tipo %in% receitas, "RECEITA", "GASTO")
+      paste(format(as.Date(df$data), "%Y-%m-%d"), desc, sprintf("%.2f", abs(df$valor)), classe, sep="|")
+    }
+    existentes <- rv$df
+    chaves_existentes <- if (nrow(existentes)) chave(existentes) else character()
+    chaves_novas <- rep(NA_character_, n)
+    if (any(out$valido)) chaves_novas[out$valido] <- chave(out[out$valido, , drop=FALSE])
+    id_existente <- if (nrow(existentes)) out$origem %in% existentes$origem & grepl("^OFXID:", out$origem) else rep(FALSE, n)
+    out$duplicado <- out$valido & (id_existente | chaves_novas %in% chaves_existentes | duplicated(chaves_novas) & !is.na(chaves_novas))
+    out$status[out$duplicado] <- "Possível duplicata"
+    out
+  }
+
+  ler_ofx_importacao <- function(caminho) {
+    linhas <- readLines(caminho, warn=FALSE, encoding="UTF-8")
+    texto <- paste(linhas, collapse="\n")
+    blocos <- regmatches(texto, gregexpr("(?is)<STMTTRN>(.*?)(?=<STMTTRN>|</BANKTRANLIST>|</STMTTRN>|$)", texto, perl=TRUE))[[1]]
+    if (!length(blocos) || identical(blocos, character(0))) stop("Não encontrei transações STMTTRN no OFX.")
+    campo <- function(bloco, nome) {
+      m <- regmatches(bloco, regexec(paste0("(?is)<", nome, ">\\s*([^<\\r\\n]+)"), bloco, perl=TRUE))[[1]]
+      if (length(m) < 2) "" else trimws(m[2])
+    }
+    datas <- vapply(blocos, campo, character(1), nome="DTPOSTED")
+    valores <- vapply(blocos, campo, character(1), nome="TRNAMT")
+    nomes <- vapply(blocos, campo, character(1), nome="NAME")
+    memos <- vapply(blocos, campo, character(1), nome="MEMO")
+    fitids <- vapply(blocos, campo, character(1), nome="FITID")
+    tipos <- vapply(blocos, campo, character(1), nome="TRNTYPE")
+    descricoes <- vapply(seq_along(blocos), function(i) {
+      partes <- unique(Filter(nzchar, c(nomes[i], memos[i])))
+      paste(partes, collapse=" — ")
+    }, character(1))
+    data_fmt <- substr(gsub("[^0-9]", "", datas), 1, 8)
+    data_fmt <- ifelse(nchar(data_fmt) == 8, paste0(substr(data_fmt,1,4), "-", substr(data_fmt,5,6), "-", substr(data_fmt,7,8)), NA_character_)
+    conta <- regmatches(texto, regexec("(?is)<ACCTID>\\s*([^<\\r\\n]+)", texto, perl=TRUE))[[1]]
+    conta <- if (length(conta) >= 2) trimws(conta[2]) else "conta"
+    ids <- vapply(fitids, function(fitid) {
+      if (!nzchar(fitid)) "" else digest::digest(paste(conta, fitid, sep=":"), algo="xxhash64", serialize=FALSE)
+    }, character(1))
+    preparar_previa_importacao(data_fmt, descricoes, valores, tipos, fonte="OFX", ids_origem=ids)
+  }
+
+  output$xlsx_mapeamento <- renderUI({
+    x <- planilha_importacao()
+    if (is.null(x) || !ncol(x)) return(NULL)
+    nomes <- names(x)
+    nomes_norm <- normalizar_texto_importacao(nomes)
+    achar <- function(padrao, fallback=1L) {
+      i <- grep(padrao, nomes_norm, ignore.case=TRUE)
+      if (length(i)) nomes[i[1]] else nomes[min(fallback, length(nomes))]
+    }
+    opcionais <- c("(nenhuma)"="__none__", stats::setNames(nomes, nomes))
+    detalhe <- grep("detalhe|memo|complement|documento", nomes_norm, ignore.case=TRUE)
+    tipo <- grep("tipo|natureza|operacao", nomes_norm, ignore.case=TRUE)
+    tagList(
+      h4("Colunas da planilha"),
+      p(class="text-muted", "A primeira aba foi lida. Confirme quais colunas correspondem a cada campo."),
+      fluidRow(
+        column(3, selectInput("xlsx_col_data", "Data", choices=nomes, selected=achar("data|date"))),
+        column(3, selectInput("xlsx_col_descricao", "Descrição", choices=nomes, selected=achar("lancamento|descri|historico|description|memo|nome"))),
+        column(3, selectInput("xlsx_col_valor", "Valor", choices=nomes, selected=achar("valor|amount|value"))),
+        column(3, selectInput("xlsx_col_tipo", "Tipo (opcional)", choices=opcionais,
+                              selected=if(length(tipo)) nomes[tipo[1]] else "__none__"))
+      ),
+      fluidRow(
+        column(4, selectInput("xlsx_col_detalhe", "Descrição adicional (opcional)", choices=opcionais,
+                              selected=if(length(detalhe)) nomes[detalhe[1]] else "__none__")),
+        column(4, br(), actionButton("processar_xlsx", "Gerar prévia", class="btn-primary"))
+      )
+    )
+  })
+
+  output$import_subcategoria_ui <- renderUI({
+    req(input$import_categoria)
+    opcoes <- if (input$import_categoria == "Básicos") SUBCATEGORIAS[1:4] else SUBCATEGORIAS[-c(1:4)]
+    selectInput("import_subcategoria", "Subcategoria dos itens selecionados", choices=opcoes, selected=if(input$import_categoria == "Extras") "Outros" else "Moradia")
+  })
+
+  observeEvent(input$arquivo_extrato, {
+    req(input$arquivo_extrato$datapath)
+    previa_importacao(NULL)
+    planilha_importacao(NULL)
+    ext <- tolower(tools::file_ext(input$arquivo_extrato$name))
+    tryCatch({
+      if (ext == "ofx") {
+        previa_importacao(ler_ofx_importacao(input$arquivo_extrato$datapath))
+      } else if (ext == "xlsx") {
+        planilha_importacao(as.data.frame(readxl::read_excel(input$arquivo_extrato$datapath, .name_repair="unique")))
+      } else {
+        stop("Formato não suportado. Envie um arquivo OFX ou XLSX.")
+      }
+    }, error=function(e) showNotification(conditionMessage(e), type="error", duration=NULL))
+  }, ignoreInit=TRUE)
+
+  observeEvent(input$processar_xlsx, {
+    x <- planilha_importacao()
+    req(!is.null(x), input$xlsx_col_data, input$xlsx_col_descricao, input$xlsx_col_valor)
+    if (input$xlsx_col_data == input$xlsx_col_valor || input$xlsx_col_descricao == input$xlsx_col_valor) {
+      showNotification("Escolha colunas diferentes para data, descrição e valor.", type="error"); return()
+    }
+    descricao <- as.character(x[[input$xlsx_col_descricao]])
+    if (!is.null(input$xlsx_col_detalhe) && input$xlsx_col_detalhe != "__none__") {
+      detalhe <- as.character(x[[input$xlsx_col_detalhe]])
+      descricao <- ifelse(!is.na(detalhe) & nzchar(trimws(detalhe)), paste(descricao, detalhe, sep=" — "), descricao)
+    }
+    tipo <- if (!is.null(input$xlsx_col_tipo) && input$xlsx_col_tipo != "__none__") as.character(x[[input$xlsx_col_tipo]]) else NULL
+    previa_importacao(preparar_previa_importacao(x[[input$xlsx_col_data]], descricao,
+                                                  x[[input$xlsx_col_valor]], tipo, fonte="importado_xlsx"))
+  })
+
+  output$preview_extrato <- renderDT({
+    x <- previa_importacao()
+    if (is.null(x) || !nrow(x)) return(datatable(data.frame(Aviso="Selecione um OFX ou gere a prévia do XLSX."), rownames=FALSE, options=list(dom="t")))
+    exibicao <- data.frame(
+      Data=ifelse(is.na(x$data), "", format(x$data, "%d/%m/%Y")),
+      Descrição=x$descricao,
+      Tipo=x$tipo,
+      Categoria=x$categoria,
+      Subcategoria=x$subcategoria,
+      `Valor (R$)`=vapply(x$valor, fmt_brl, character(1)),
+      `% Dela`=ifelse(x$divisao > 0, paste0(x$divisao, "%"), "-"),
+      Status=x$status,
+      check.names=FALSE, stringsAsFactors=FALSE
+    )
+    datatable(exibicao, rownames=FALSE, selection=list(mode="multiple"),
+              options=list(pageLength=10, scrollX=TRUE,
+                           language=list(search="Buscar:", searchPlaceholder="Descrição ou status", paginate=list(previous="Ant", `next`="Próximo"))))
+  })
+
+  observeEvent(input$aplicar_classificacao_importacao, {
+    x <- previa_importacao()
+    sel <- input$preview_extrato_rows_selected
+    if (is.null(x) || !length(sel)) {
+      showNotification("Selecione uma ou mais linhas da prévia.", type="warning"); return()
+    }
+    despesas <- sel[x$tipo[sel] %in% c("Debito", "Credito")]
+    if (!length(despesas)) {
+      showNotification("A seleção não contém despesas para classificar.", type="warning"); return()
+    }
+    x$categoria[despesas] <- input$import_categoria
+    x$subcategoria[despesas] <- input$import_subcategoria
+    x$tipo[despesas] <- input$import_tipo_despesa
+    x$divisao[despesas] <- if (isTRUE(input$import_dividir)) input$import_divisao_pct else 0
+    previa_importacao(x)
+  })
+
+  observeEvent(input$confirmar_importacao, {
+    x <- previa_importacao()
+    if (is.null(x) || !nrow(x)) {
+      showNotification("Não há prévia para importar.", type="warning"); return()
+    }
+    manter <- x$valido & (!x$duplicado | isTRUE(input$importar_duplicados))
+    novos <- x[manter, , drop=FALSE]
+    if (!nrow(novos)) {
+      showNotification("Nenhum lançamento válido e novo para importar. Confira os possíveis duplicados.", type="warning"); return()
+    }
+    id_inicial <- if (nrow(rv$df) == 0) 1L else max(rv$df$id, na.rm=TRUE) + 1L
+    novos$id <- seq(id_inicial, length.out=nrow(novos))
+    novos <- novos[, c("id", "data", "descricao", "categoria", "subcategoria", "tipo", "cartao", "vencimento", "valor", "origem", "divisao"), drop=FALSE]
+    rv$df <- bind_rows(rv$df, novos)
+    salvar_dados(rv$df)
+    showNotification(paste(nrow(novos), "lançamentos importados."), type="message")
+    previa_importacao(NULL)
+  })
+
+  output$status_importacao <- renderUI({
+    x <- previa_importacao()
+    if (is.null(x) || !nrow(x)) return(NULL)
+    div(class="text-muted",
+        paste0(sum(x$valido), " linha(s) reconhecida(s); ", sum(x$duplicado),
+               " possível(is) duplicata(s); ", sum(!x$valido), " linha(s) precisam de revisão."))
+  })
+
   # Subcategoria lancamento normal
   output$subcategoria_ui <- renderUI({
     req(input$categoria)
@@ -355,7 +614,7 @@ server <- function(input, output, session) {
         DataOrd   = as.numeric(data),
         Data      = format(data, "%d/%m/%Y"),
         Vencimento = if_else(tipo=="Credito", format(vencimento,"%d/%m/%Y"), "-"),
-        Origem    = if_else(origem=="fixo", "Auto", "Manual"),
+        Origem    = if_else(origem=="fixo", "Auto", if_else(grepl("^(OFXID:|importado_)", origem), "Importado", "Manual")),
         Divisao   = if_else(divisao > 0, paste0(divisao, "%"), "-"),
         Valor     = fmt_brl(valor)
       ) %>%
