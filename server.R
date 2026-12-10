@@ -15,11 +15,19 @@ server <- function(input, output, session) {
   # existentes em lancamentos; nenhuma coluna do Supabase é renomeada.
   planilha_importacao <- reactiveVal(NULL)
   previa_importacao <- reactiveVal(NULL)
+  linhas_ignoradas_importacao <- reactiveVal(0L)
 
   normalizar_texto_importacao <- function(x) {
     x <- iconv(as.character(x), from="", to="ASCII//TRANSLIT")
     x[is.na(x)] <- ""
     toupper(gsub("[^A-Z0-9]", "", x))
+  }
+
+  filtrar_linhas_extrato <- function(descricao) {
+    descricao_norm <- normalizar_texto_importacao(descricao)
+    ignorar <- grepl("SALDO", descricao_norm) | grepl("BBRENDEFACIL|RENDEFACIL", descricao_norm)
+    ignorar[is.na(ignorar)] <- FALSE
+    list(manter = !ignorar, ignoradas = sum(ignorar))
   }
 
   parsear_data_importacao <- function(x) {
@@ -129,6 +137,15 @@ server <- function(input, output, session) {
       partes <- unique(Filter(nzchar, c(nomes[i], memos[i])))
       paste(partes, collapse=" — ")
     }, character(1))
+    filtro <- filtrar_linhas_extrato(descricoes)
+    linhas_ignoradas_importacao(filtro$ignoradas)
+    blocos <- blocos[filtro$manter]
+    datas <- datas[filtro$manter]
+    valores <- valores[filtro$manter]
+    descricoes <- descricoes[filtro$manter]
+    fitids <- fitids[filtro$manter]
+    tipos <- tipos[filtro$manter]
+    if (!length(blocos)) return(data.frame())
     data_fmt <- substr(gsub("[^0-9]", "", datas), 1, 8)
     data_fmt <- ifelse(nchar(data_fmt) == 8, paste0(substr(data_fmt,1,4), "-", substr(data_fmt,5,6), "-", substr(data_fmt,7,8)), NA_character_)
     conta <- regmatches(texto, regexec("(?is)<ACCTID>\\s*([^<\\r\\n]+)", texto, perl=TRUE))[[1]]
@@ -179,6 +196,7 @@ server <- function(input, output, session) {
     req(input$arquivo_extrato$datapath)
     previa_importacao(NULL)
     planilha_importacao(NULL)
+    linhas_ignoradas_importacao(0L)
     ext <- tolower(tools::file_ext(input$arquivo_extrato$name))
     tryCatch({
       if (ext == "ofx") {
@@ -202,9 +220,12 @@ server <- function(input, output, session) {
       detalhe <- as.character(x[[input$xlsx_col_detalhe]])
       descricao <- ifelse(!is.na(detalhe) & nzchar(trimws(detalhe)), paste(descricao, detalhe, sep=" — "), descricao)
     }
+    filtro <- filtrar_linhas_extrato(descricao)
+    linhas_ignoradas_importacao(filtro$ignoradas)
     tipo <- if (!is.null(input$xlsx_col_tipo) && input$xlsx_col_tipo != "__none__") as.character(x[[input$xlsx_col_tipo]]) else NULL
-    previa_importacao(preparar_previa_importacao(x[[input$xlsx_col_data]], descricao,
-                                                  x[[input$xlsx_col_valor]], tipo, fonte="importado_xlsx"))
+    previa_importacao(preparar_previa_importacao(x[[input$xlsx_col_data]][filtro$manter], descricao[filtro$manter],
+                                                  x[[input$xlsx_col_valor]][filtro$manter],
+                                                  if (is.null(tipo)) NULL else tipo[filtro$manter], fonte="importado_xlsx"))
   })
 
   output$preview_extrato <- renderDT({
@@ -264,10 +285,14 @@ server <- function(input, output, session) {
 
   output$status_importacao <- renderUI({
     x <- previa_importacao()
-    if (is.null(x) || !nrow(x)) return(NULL)
+    if (is.null(x) || !nrow(x)) {
+      if (linhas_ignoradas_importacao() < 1L) return(NULL)
+      return(div(class="text-muted", paste(linhas_ignoradas_importacao(), "linha(s) de saldo ou BB Rende Fácil ignorada(s).")))
+    }
     div(class="text-muted",
         paste0(sum(x$valido), " linha(s) reconhecida(s); ", sum(x$duplicado),
-               " possível(is) duplicata(s); ", sum(!x$valido), " linha(s) precisam de revisão."))
+               " possível(is) duplicata(s); ", sum(!x$valido), " linha(s) precisam de revisão; ",
+               linhas_ignoradas_importacao(), " linha(s) de saldo ou BB Rende Fácil ignorada(s)."))
   })
 
   # Subcategoria lancamento normal

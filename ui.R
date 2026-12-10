@@ -171,7 +171,7 @@ ui_app <- fluidPage(
     )
   ),
   tabPanel("Importar extrato", icon=icon("file-import"), br(),
-    p(class="text-muted", "Importe um extrato OFX ou XLSX, confira a prévia e só então grave os lançamentos."),
+    p(class="text-muted", "Importe um extrato OFX ou XLSX, confira a prévia e só então grave os lançamentos. Linhas de saldo e do BB Rende Fácil são ignoradas automaticamente."),
     fileInput("arquivo_extrato", "Arquivo OFX ou XLSX", accept=c(".ofx", ".OFX", ".xlsx", ".XLSX")),
     uiOutput("xlsx_mapeamento"),
     fluidRow(

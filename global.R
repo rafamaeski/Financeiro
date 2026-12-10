@@ -11,28 +11,46 @@ library(RPostgres)
 library(shinymanager)
 library(readxl)
 
+## ── Configuracao para uso local ou hospedado ─────────────────────────
+# Para publicar, configure APP_HOSTED=true e as variaveis abaixo no painel
+# do servico de hospedagem. Nunca coloque senhas diretamente neste arquivo.
+#   APP_USER, APP_PASSWORD
+#   SUPABASE_HOST, SUPABASE_PORT, SUPABASE_DB, SUPABASE_USER, SUPABASE_PASSWORD
+# Localmente, sem APP_HOSTED=true, o app permite o acesso de desenvolvimento.
+APP_HOSTED <- tolower(Sys.getenv("APP_HOSTED", "false")) %in% c("true", "1", "yes")
+
+variaveis_obrigatorias_online <- c("APP_USER", "APP_PASSWORD", "SUPABASE_HOST",
+                                   "SUPABASE_USER", "SUPABASE_PASSWORD")
+faltando_online <- variaveis_obrigatorias_online[!nzchar(Sys.getenv(variaveis_obrigatorias_online))]
+if (APP_HOSTED && length(faltando_online)) {
+  stop(paste("Configure as variaveis de ambiente para hospedagem:",
+             paste(faltando_online, collapse=", ")), call.=FALSE)
+}
+
 ## ── Login do app ──────────────────────────────────────────────────────
-# No Connect Cloud, configure em Settings > Environment Variables:
 #   APP_USER     -> nome de usuario para login
 #   APP_PASSWORD -> senha para login
 # Se essas variaveis nao existirem (ex: rodando localmente com runApp()),
 # usa um usuario/senha padrao soh para nao travar o desenvolvimento local.
 CREDENCIAIS <- data.frame(
-  user     = Sys.getenv("APP_USER", "admin"),
-  password = Sys.getenv("APP_PASSWORD", "admin"),
+  user     = Sys.getenv("APP_USER", if (APP_HOSTED) "" else "admin"),
+  password = Sys.getenv("APP_PASSWORD", if (APP_HOSTED) "" else "admin"),
   stringsAsFactors = FALSE
 )
 
 DATA_FILE  <- "lancamentos.rds"
 FIXOS_FILE <- "fixos.rds"
 
-## ── Persistencia: Supabase/Postgres (producao) ou .rds local (dev) ──────
+## ── Persistencia: Supabase/Postgres online ou .rds local ───────────────
 # No Connect Cloud, configure estas variaveis em Settings > Environment Variables:
 #   SUPABASE_HOST, SUPABASE_PORT, SUPABASE_DB, SUPABASE_USER, SUPABASE_PASSWORD
 # Se essas variaveis nao existirem (ex: rodando localmente com runApp()),
 # o app usa os arquivos .rds locais automaticamente.
 
 USA_SUPABASE <- nzchar(Sys.getenv("SUPABASE_HOST")) && nzchar(Sys.getenv("SUPABASE_PASSWORD"))
+if (APP_HOSTED && !USA_SUPABASE) {
+  stop("Modo hospedado exige conexao configurada com o Supabase.", call.=FALSE)
+}
 
 conectar_db <- function() {
   dbConnect(
@@ -51,9 +69,9 @@ carregar_dados <- function() {
       con <- conectar_db()
       on.exit(dbDisconnect(con))
       dbGetQuery(con, "SELECT * FROM lancamentos ORDER BY id")
-    }, error = function(e) NULL)
+    }, error = function(e) stop(paste("Falha ao ler lancamentos no Supabase:", conditionMessage(e)), call.=FALSE))
 
-    if (is.null(df) || nrow(df) == 0) {
+    if (nrow(df) == 0) {
       tibble(
         id = integer(), data = as.Date(character()),
         descricao = character(), categoria = character(),
@@ -93,9 +111,9 @@ carregar_fixos <- function() {
       con <- conectar_db()
       on.exit(dbDisconnect(con))
       dbGetQuery(con, "SELECT * FROM fixos ORDER BY id")
-    }, error = function(e) NULL)
+    }, error = function(e) stop(paste("Falha ao ler fixos no Supabase:", conditionMessage(e)), call.=FALSE))
 
-    if (is.null(df) || nrow(df) == 0) {
+    if (nrow(df) == 0) {
       tibble(
         id = integer(), descricao = character(),
         categoria = character(), subcategoria = character(),
@@ -160,9 +178,9 @@ carregar_investimentos <- function() {
       con <- conectar_db()
       on.exit(dbDisconnect(con))
       dbGetQuery(con, "SELECT * FROM investimentos ORDER BY id")
-    }, error = function(e) NULL)
+    }, error = function(e) stop(paste("Falha ao ler investimentos no Supabase:", conditionMessage(e)), call.=FALSE))
 
-    if (is.null(df) || nrow(df) == 0) {
+    if (nrow(df) == 0) {
       tibble(
         id = integer(), data = as.Date(character()),
         descricao = character(), tipo = character(),
