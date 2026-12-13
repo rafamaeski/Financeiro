@@ -15,7 +15,7 @@ aba_dashboard <- nav_panel(
                     "Contas divididas: considerar só a minha parte", TRUE),
       helpText("Com a opção marcada, a parte da Sara não entra nas suas despesas."),
       helpText("Cada gasto conta no mês de referência: crédito no mês do vencimento da parcela,",
-               "débito no mês do pagamento. Em \"Todos os meses\" entram só os meses até o atual.")
+               "débito no mês do pagamento. Em \"Todos os meses\" os cards e gráficos de resumo usam só os meses até o atual.")
     ),
     layout_columns(
       fill = FALSE,
@@ -38,7 +38,7 @@ aba_dashboard <- nav_panel(
     layout_columns(
       col_widths = c(4, 8),
       card(full_screen = TRUE, card_header("Básico x Extras"), plotlyOutput("g_cat", height = 300)),
-      card(full_screen = TRUE, card_header("Histórico mensal (até o mês atual)"), plotlyOutput("g_hist", height = 300))
+      card(full_screen = TRUE, card_header("Histórico mensal (todos os meses)"), plotlyOutput("g_hist", height = 300))
     )
   )
 )

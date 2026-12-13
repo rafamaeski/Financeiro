@@ -404,7 +404,7 @@ server <- function(input, output, session) {
   output$vb_papi   <- renderText(brl(sum(ref_dash()$valor[ref_dash()$referencia == "Cartão do papi"])))
 
   output$g_hist <- renderPlotly({
-    d <- oficial(filtra_mes(rv$lanc, "todos", ate_hoje = TRUE))
+    d <- oficial(rv$lanc)
     validate(need(nrow(d) > 0, "Sem lançamentos ainda."))
     v     <- valor_dash(d)
     meses <- sort(unique(d$mes))
