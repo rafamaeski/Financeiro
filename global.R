@@ -99,6 +99,7 @@ lanc_vazio <- function() data.frame(
   subcategoria = character(), valor = numeric(), parcela = character(),
   dividido = logical(), grupo_sara = character(), pct_sara = numeric(),
   valor_sara = numeric(), valor_meu = numeric(), referencia = character(),
+  vencimento = as.Date(character()),   # crédito: data de vencimento da parcela
   stringsAsFactors = FALSE
 )
 
@@ -201,8 +202,20 @@ mes_add <- function(mes, n) {
   sprintf("%04d-%02d", a + m %/% 12, m %% 12 + 1)
 }
 
-filtra_mes <- function(df, m) {
-  if (is.null(m) || m == "todos") df else df[df$mes == m, , drop = FALSE]
+# data com o dia informado dentro de um mês "AAAA-MM" (dia 31 vira o último dia do mês)
+venc_data <- function(mes, dia) {
+  ini <- as.Date(paste0(mes, "-01"))
+  ult <- as.integer(format(as.Date(paste0(mes_add(mes, 1), "-01")) - 1, "%d"))
+  ini + pmin(as.integer(dia), ult) - 1
+}
+
+mes_atual <- function() format(Sys.Date(), "%Y-%m")
+
+# "todos": só até o mês atual (parcelas e repetições futuras ficam de fora)
+filtra_mes <- function(df, m, ate_hoje = FALSE) {
+  if (is.null(m) || m == "todos") {
+    if (ate_hoje) df[df$mes <= mes_atual(), , drop = FALSE] else df
+  } else df[df$mes == m, , drop = FALSE]
 }
 
 DT_PT <- list(

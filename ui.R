@@ -13,12 +13,16 @@ aba_dashboard <- nav_panel(
       selectInput("dash_mes", "Período", choices = c("Todos os meses" = "todos")),
       checkboxInput("dash_minha_parte",
                     "Contas divididas: considerar só a minha parte", TRUE),
-      helpText("Com a opção marcada, a parte da Sara não entra nas suas despesas.")
+      helpText("Com a opção marcada, a parte da Sara não entra nas suas despesas."),
+      helpText("Cada gasto conta no mês de referência: crédito no mês do vencimento da parcela,",
+               "débito no mês do pagamento. Em \"Todos os meses\" entram só os meses até o atual.")
     ),
     layout_columns(
       fill = FALSE,
-      col_widths = c(4, 4, 4),
+      col_widths = c(3, 3, 3, 3),
       value_box("Saldo", textOutput("vb_saldo"), showcase = icon("wallet"), theme = "primary"),
+      value_box("Gastos no Crédito", textOutput("vb_credito"),
+                showcase = icon("credit-card"), theme = "danger"),
       value_box("Total de gastos no Le Card", textOutput("vb_ticket"),
                 showcase = icon("utensils"),
                 theme = value_box_theme(bg = CORES_REF[["Ticket alimentação"]], fg = "#ffffff")),
@@ -34,7 +38,7 @@ aba_dashboard <- nav_panel(
     layout_columns(
       col_widths = c(4, 8),
       card(full_screen = TRUE, card_header("Básico x Extras"), plotlyOutput("g_cat", height = 300)),
-      card(full_screen = TRUE, card_header("Histórico mensal (todos os meses)"), plotlyOutput("g_hist", height = 300))
+      card(full_screen = TRUE, card_header("Histórico mensal (até o mês atual)"), plotlyOutput("g_hist", height = 300))
     )
   )
 )
@@ -65,7 +69,12 @@ aba_lancamentos <- nav_panel(
         conditionalPanel(
           "input.l_forma.indexOf('Crédito') === 0",
           numericInput("l_parcelas", "Nº de parcelas", 1, min = 1, max = 48),
-          checkboxInput("l_prox_fatura", "1ª parcela só na fatura do mês seguinte", FALSE)
+          layout_columns(
+            col_widths = c(5, 7),
+            numericInput("l_venc_dia", "Dia do vencimento", 10, min = 1, max = 31),
+            dateInput("l_venc_mes", "1ª parcela vence em", value = Sys.Date(),
+                      format = "mm/yyyy", startview = "year", language = "pt-BR")
+          )
         ),
         radioButtons("l_cat", "Categoria", names(SUBCATEGORIAS), inline = TRUE),
         selectInput("l_subcat", "Subcategoria", SUBCATEGORIAS[[1]]),

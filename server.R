@@ -48,13 +48,25 @@ server <- function(input, output, session) {
     updateRadioButtons(session, "l_grupo_sara", selected = g)
   })
 
+  # ao mudar a data da compra, sugere a 1ª parcela no mês seguinte
+  observeEvent(input$l_data, {
+    req(length(input$l_data), !is.na(input$l_data))
+    updateDateInput(session, "l_venc_mes",
+                    value = as.Date(paste0(mes_add(format(as.Date(input$l_data), "%Y-%m"), 1), "-01")))
+  })
+
   output$l_preview <- renderUI({
     v <- input$l_valor
     if (is.null(v) || is.na(v) || v <= 0) return(NULL)
     itens <- list()
     if (input$l_tipo == "Despesa") {
-      if (startsWith(input$l_forma, "Crédito") && isTRUE(input$l_parcelas > 1))
-        itens <- c(itens, list(paste0(input$l_parcelas, "x de ", brl(v / input$l_parcelas))))
+      if (startsWith(input$l_forma, "Crédito")) {
+        if (isTRUE(input$l_parcelas > 1))
+          itens <- c(itens, list(paste0(input$l_parcelas, "x de ", brl(v / input$l_parcelas))))
+        if (isTRUE(input$l_venc_dia >= 1 && input$l_venc_dia <= 31) && length(input$l_venc_mes) && !is.na(input$l_venc_mes))
+          itens <- c(itens, list(paste0("1ª parcela vence em ",
+                                        format(venc_data(format(as.Date(input$l_venc_mes), "%Y-%m"), input$l_venc_dia), "%d/%m/%Y"))))
+      }
       if (!identical(input$l_ref, "nao"))
         itens <- c(itens, list(paste0(input$l_ref, ": só referência, não entra no saldo nem nas contas divididas")))
       else if (isTRUE(input$l_dividir))
@@ -91,23 +103,31 @@ server <- function(input, output, session) {
         tipo = "Receita", forma = input$l_rec_tipo, cartao = "", descricao = desc,
         categoria = "Receita", subcategoria = "", valor = valores, parcela = "",
         dividido = FALSE, grupo_sara = "", pct_sara = 0, valor_sara = 0, valor_meu = valores,
-        referencia = "", stringsAsFactors = FALSE
+        referencia = "", vencimento = as.Date(NA), stringsAsFactors = FALSE
       )
     } else {
       if (desc == "") desc <- input$l_subcat
       forma   <- input$l_forma
       credito <- startsWith(forma, "Crédito")
       if (credito) {
+        dia <- as.integer(input$l_venc_dia)
+        if (!length(dia) || is.na(dia) || dia < 1 || dia > 31) {
+          showNotification("Informe o dia do vencimento (1 a 31).", type = "error"); return()
+        }
+        if (!length(input$l_venc_mes) || is.na(input$l_venc_mes)) {
+          showNotification("Informe o mês da 1ª parcela.", type = "error"); return()
+        }
         np <- max(1, as.integer(input$l_parcelas), na.rm = TRUE)
         vp <- floor(v / np * 100) / 100
         valores <- c(rep(vp, np - 1), round(v - vp * (np - 1), 2))
-        inicio  <- if (isTRUE(input$l_prox_fatura)) 1 else 0
-        meses   <- mes_add(mes0, inicio + 0:(np - 1))
+        meses   <- mes_add(format(as.Date(input$l_venc_mes), "%Y-%m"), 0:(np - 1))
+        venc    <- venc_data(meses, dia)
         parcela <- if (np > 1) paste0(seq_len(np), "/", np) else ""
       } else {
         nr <- if (forma %in% FORMAS_FIXAS) max(1, as.integer(input$l_repetir), na.rm = TRUE) else 1
         valores <- rep(v, nr)
         meses   <- mes_add(mes0, 0:(nr - 1))
+        venc    <- as.Date(NA)
         parcela <- ""
       }
       cartao <- switch(forma,
@@ -124,7 +144,7 @@ server <- function(input, output, session) {
         categoria = input$l_cat, subcategoria = input$l_subcat, valor = valores, parcela = parcela,
         dividido = dividir, grupo_sara = if (dividir) input$l_grupo_sara else "",
         pct_sara = pct, valor_sara = v_sara, valor_meu = valores - v_sara,
-        referencia = ref, stringsAsFactors = FALSE
+        referencia = ref, vencimento = venc, stringsAsFactors = FALSE
       )
     }
 
@@ -137,7 +157,6 @@ server <- function(input, output, session) {
     updateNumericInput(session, "l_parcelas", value = 1)
     updateNumericInput(session, "l_repetir", value = 1)
     updateCheckboxInput(session, "l_dividir", value = FALSE)
-    updateCheckboxInput(session, "l_prox_fatura", value = FALSE)
     updateRadioButtons(session, "l_ref", selected = "nao")
   })
 
@@ -151,6 +170,7 @@ server <- function(input, output, session) {
     tabela_dt(data.frame(
       "Mês"          = mes_label(d$mes),
       "Data"         = format(d$data, "%d/%m/%Y"),
+      "Vencimento"   = ifelse(is.na(d$vencimento), "", format(d$vencimento, "%d/%m/%Y")),
       "Tipo"         = d$tipo,
       "Forma"        = ifelse(d$cartao != "", paste0(d$forma, " (", d$cartao, ")"), d$forma),
       "Descrição"    = d$descricao,
@@ -214,7 +234,10 @@ server <- function(input, output, session) {
       if (despesa) tagList(
         selectInput("e_forma", "Forma de pagamento", FORMAS_DESPESA, selected = r$forma),
         conditionalPanel("input.e_forma.indexOf('Crédito') === 0",
-                         textInput("e_cartao", "Cartão / de quem é o cartão", r$cartao)),
+                         textInput("e_cartao", "Cartão / de quem é o cartão", r$cartao),
+                         numericInput("e_venc_dia", "Dia do vencimento",
+                                      if (is.na(r$vencimento)) 10 else as.integer(format(r$vencimento, "%d")),
+                                      min = 1, max = 31)),
         radioButtons("e_cat", "Categoria", names(SUBCATEGORIAS), selected = cat0, inline = TRUE),
         selectInput("e_subcat", "Subcategoria", SUBCATEGORIAS[[cat0]], selected = r$subcategoria),
         radioButtons("e_ref", "Gasto só de referência (fora do saldo)?", c("Não" = "nao", REFERENCIAS),
@@ -277,7 +300,17 @@ server <- function(input, output, session) {
     d$valor_sara[alvo] <- round(d$valor[alvo] * d$pct_sara[alvo] / 100, 2)
     d$valor_meu[alvo]  <- d$valor[alvo] - d$valor_sara[alvo]
     if (length(input$e_data) && !is.na(input$e_data)) d$data[i] <- as.Date(input$e_data)
-    if (length(input$e_mes) && !is.na(input$e_mes))  d$mes[i]  <- format(as.Date(input$e_mes), "%Y-%m")
+    if (length(input$e_mes) && !is.na(input$e_mes)) {
+      d$mes[i] <- format(as.Date(input$e_mes), "%Y-%m")
+      if (!is.na(d$vencimento[i]))
+        d$vencimento[i] <- venc_data(d$mes[i], format(d$vencimento[i], "%d"))
+    }
+    if (startsWith(d$forma[i], "Crédito") && length(input$e_venc_dia) && isTRUE(input$e_venc_dia >= 1 && input$e_venc_dia <= 31)) {
+      alvo_c <- alvo[startsWith(d$forma[alvo], "Crédito")]
+      d$vencimento[alvo_c] <- venc_data(d$mes[alvo_c], input$e_venc_dia)
+    } else if (!startsWith(d$forma[i], "Crédito")) {
+      d$vencimento[alvo] <- as.Date(NA)
+    }
 
     rv$lanc <- d
     if (!bloqueado) salvar_lanc(rv$lanc)
@@ -302,7 +335,7 @@ server <- function(input, output, session) {
   oficial <- function(d) d[d$referencia == "", , drop = FALSE]
 
   dash <- reactive({
-    d <- oficial(filtra_mes(rv$lanc, input$dash_mes))
+    d <- oficial(filtra_mes(rv$lanc, input$dash_mes, ate_hoje = TRUE))
     d$v <- valor_dash(d)
     d
   })
@@ -311,13 +344,15 @@ server <- function(input, output, session) {
     d <- dash()
     rec  <- sum(d$v[d$tipo == "Receita"])
     desp <- sum(d$v[d$tipo == "Despesa"])
-    list(rec = rec, desp = desp, saldo = rec - desp,
+    cred <- sum(d$v[d$tipo == "Despesa" & startsWith(d$forma, "Crédito")])
+    list(rec = rec, desp = desp, saldo = rec - desp, cred = cred,
          sara = sum(d$valor_sara[d$tipo == "Despesa"]))
   })
 
   output$vb_rec   <- renderText(brl(totais()$rec))
   output$vb_desp  <- renderText(brl(totais()$desp))
   output$vb_saldo <- renderText(brl(totais()$saldo))
+  output$vb_credito <- renderText(brl(totais()$cred))
   output$vb_sara  <- renderText(brl(totais()$sara))
 
   output$g_rec_desp <- renderPlotly({
@@ -362,14 +397,14 @@ server <- function(input, output, session) {
 
   # ---------- gastos só de referência (fora do saldo) ----------
   ref_dash <- reactive({
-    d <- filtra_mes(rv$lanc, input$dash_mes)
+    d <- filtra_mes(rv$lanc, input$dash_mes, ate_hoje = TRUE)
     d[d$referencia != "", , drop = FALSE]
   })
   output$vb_ticket <- renderText(brl(sum(ref_dash()$valor[ref_dash()$referencia == "Ticket alimentação"])))
   output$vb_papi   <- renderText(brl(sum(ref_dash()$valor[ref_dash()$referencia == "Cartão do papi"])))
 
   output$g_hist <- renderPlotly({
-    d <- oficial(rv$lanc)
+    d <- oficial(filtra_mes(rv$lanc, "todos", ate_hoje = TRUE))
     validate(need(nrow(d) > 0, "Sem lançamentos ainda."))
     v     <- valor_dash(d)
     meses <- sort(unique(d$mes))
